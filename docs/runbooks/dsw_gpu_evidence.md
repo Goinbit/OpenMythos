@@ -45,7 +45,7 @@ python -m pytest -q 2>&1 | tee /mnt/workspace/evidence/pytest_full.log
 ### Step 2 · Stage 3 GPU 基准(~10 分钟)
 
 ```bash
-python benchmarks/gate_bench.py --device cuda --seq-len 512 --repeat 5 \
+python -m benchmarks.gate_bench --device cuda --seq-len 512 --repeat 5 \
   --json /mnt/workspace/evidence/gate_bench_gpu.json | tee /mnt/workspace/evidence/gate_bench_gpu.log
 ```
 

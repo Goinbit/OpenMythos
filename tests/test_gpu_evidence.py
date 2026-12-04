@@ -195,3 +195,27 @@ class TestSweepContinuesPastOOM:
         # 2 double-OOM levels (256,512) then stop: 4 rungs x 2 = 8 rows, no 1024
         assert len(out["rows"]) == 4
         assert all(r["seq"] <= 512 for r in out["rows"])
+
+
+class TestScriptInvocation:
+    """README/runbook-style invocation must work: `python benchmarks/*.py`.
+
+    CI uses ``python -m benchmarks.gate_bench`` (cwd on sys.path); the
+    runbook style passes the file path, which only puts ``benchmarks/`` on
+    sys.path — the bare ``from open_mythos`` import then failed on the DSW
+    box. The scripts now self-locate; this test executes the file-path
+    invocation so the contract cannot rot.
+    """
+
+    def test_bench_scripts_run_as_file_paths(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parent.parent
+        for script in ("benchmarks/gate_bench.py", "benchmarks/recurrent_bench.py"):
+            proc = subprocess.run(
+                [sys.executable, script, "--help"],
+                cwd=root, capture_output=True, text=True, timeout=180,
+            )
+            assert proc.returncode == 0, f"{script}: {proc.stderr[-500:]}"
