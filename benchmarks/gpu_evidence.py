@@ -143,16 +143,39 @@ def _fwd_bwd(model: torch.nn.Module, ids: torch.Tensor, vocab: int) -> None:
     model.zero_grad(set_to_none=True)
 
 
-def measure_peak_bytes(model: torch.nn.Module, ids: torch.Tensor, device: torch.device) -> int:
+def measure_peak_bytes(
+    model: torch.nn.Module,
+    ids: torch.Tensor,
+    device: torch.device,
+    *,
+    vocab: int,
+    amp_dtype: torch.dtype | None = None,
+) -> int:
     """Peak memory of one forward+backward on CUDA (optimizer-free: P5.3/P5.5
     gates are activation-dominated; full AdamW states are a separate, bigger
-    problem the runbook documents)."""
+    problem the runbook documents).
+
+    Production-faithful shape: master weights untouched, compute under
+    ``autocast(amp_dtype)`` when given (matches run_3b's amp context).
+    """
     _require_cuda(device)
     torch.cuda.synchronize(device)
     torch.cuda.reset_peak_memory_stats(device)
-    _fwd_bwd(model, ids, model.config.vocab_size if hasattr(model, "config") else 32000)
+    ctx = (
+        torch.amp.autocast(device_type=device.type, dtype=amp_dtype)
+        if amp_dtype is not None and amp_dtype != torch.float32
+        else _null_ctx()
+    )
+    with ctx:
+        _fwd_bwd(model, ids, vocab)
     torch.cuda.synchronize(device)
     return int(torch.cuda.max_memory_allocated(device))
+
+
+def _null_ctx():
+    from contextlib import nullcontext
+
+    return nullcontext()
 
 
 def run_mem_sweep(
@@ -166,15 +189,19 @@ def run_mem_sweep(
     _require_cuda(device)
     rows: list[dict[str, Any]] = []
     for spec in build_ladder(seq_lens, (False, True)):
+        model: torch.nn.Module | None = None
+        ids: torch.Tensor | None = None
         try:
             torch.cuda.empty_cache()
-            model = _model_factory(cfg).to(device=device, dtype=dtype)
+            model = _model_factory(cfg).to(device)  # master dtype, complex intact
             if spec["ckpt"]:
                 wrap_grad_checkpoint(model)
             ids = torch.randint(
                 0, cfg.vocab_size, (batch, spec["seq"]), device=device
             )
-            peak = measure_peak_bytes(model, ids, device)
+            peak = measure_peak_bytes(
+                model, ids, device, vocab=cfg.vocab_size, amp_dtype=dtype
+            )
             rows.append({"seq": spec["seq"], "ckpt": spec["ckpt"], "peak_bytes": peak})
         except torch.cuda.OutOfMemoryError:
             rows.append({"seq": spec["seq"], "ckpt": spec["ckpt"], "peak_bytes": OOM})
@@ -214,12 +241,27 @@ def grad_equiv_diff(cfg: MythosConfig, *, seq_len: int, seed: int) -> float:
     )
 
 
+def _production_scaler(device: torch.device, *, fp16_enabled: bool) -> Any:
+    """Same call shape as ``run_3b``: ``_make_grad_scaler(device_type, enabled=...)``.
+
+    The factory takes a device *string* and a keyword-only ``enabled``; this
+    wrapper is the single place that contract is satisfied (a bare positional
+    call crashed on the GPU box: tests only exercised the CPU guard path).
+    """
+    return _make_grad_scaler(device.type, enabled=fp16_enabled)
+
+
 def scaler_smoke(device: torch.device) -> dict[str, Any]:
-    """P0.2 fp16 GradScaler CUDA mechanics with the production factory."""
+    """P0.2 fp16 GradScaler CUDA mechanics, run_3b-faithful.
+
+    Production shape: master weights untouched (complex primitives intact),
+    compute under ``autocast(fp16)``, scaler enabled exactly as run_3b does
+    (enabled only for fp16; bf16 keeps scaler disabled).
+    """
     _require_cuda(device)
     cfg = _tiny_cfg()
-    model = _model_factory(cfg).to(device=device, dtype=torch.float16)
-    scaler = _make_grad_scaler(device)
+    model = _model_factory(cfg).to(device)  # master dtype; complex preserved
+    scaler = _production_scaler(device, fp16_enabled=True)
     if not scaler.is_enabled():
         raise RuntimeError("GradScaler did not enable on CUDA fp16")
     opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
@@ -227,10 +269,11 @@ def scaler_smoke(device: torch.device) -> dict[str, Any]:
 
     def step() -> float:
         opt.zero_grad(set_to_none=True)
-        logits = model(ids)
-        loss = torch.nn.functional.cross_entropy(
-            logits[:, :-1].reshape(-1, cfg.vocab_size), ids[:, 1:].reshape(-1)
-        )
+        with torch.amp.autocast(device_type=device.type, dtype=torch.float16):
+            logits = model(ids)
+            loss = torch.nn.functional.cross_entropy(
+                logits[:, :-1].reshape(-1, cfg.vocab_size), ids[:, 1:].reshape(-1)
+            )
         scaler.scale(loss).backward()
         scaler.unscale_(opt)
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -242,10 +285,12 @@ def scaler_smoke(device: torch.device) -> dict[str, Any]:
     clean_loss = step()
     # Overflow injection: huge loss -> non-finite grads -> step skipped, scale halves
     opt.zero_grad(set_to_none=True)
-    logits = model(ids)
-    (torch.nn.functional.cross_entropy(
-        logits[:, :-1].reshape(-1, cfg.vocab_size), ids[:, 1:].reshape(-1)
-    ) * 1e12).backward()
+    with torch.amp.autocast(device_type=device.type, dtype=torch.float16):
+        logits = model(ids)
+        overflow_loss = torch.nn.functional.cross_entropy(
+            logits[:, :-1].reshape(-1, cfg.vocab_size), ids[:, 1:].reshape(-1)
+        ) * 1e12
+    overflow_loss.backward()
     scaler.unscale_(opt)
     grads_finite = all(
         p.grad is None or bool(torch.isfinite(p.grad).all())
@@ -281,7 +326,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     sweep.add_argument("--ladder", type=str, default=",".join(map(str, DEFAULT_LADDER)))
     sweep.add_argument("--batch", type=int, default=1)
     sweep.add_argument("--dtype", type=str, default="float32",
-                       choices=["float32", "float16", "bfloat16"])
+                       choices=["float32", "float16", "bfloat16"],
+                       help="autocast compute dtype (master weights untouched)")
     sweep.add_argument("--json", type=str, default="")
     args = parser.parse_args(argv)
 

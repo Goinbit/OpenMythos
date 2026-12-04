@@ -658,7 +658,7 @@ All work in this project must reference the phase/item below when opening a PR (
 - [README.md:43](file:///Users/macos/Desktop/Claude/OpenMythos/README.md#L43) 删除“安装 `open-mythos[flash]` 启用 FlashAttention 2”的假声明,准确说明 SDPA 可在支持设备上派发融合 kernel;attention 表与部署表同步修正。
 - [tests/test_readme_claims.py:63-105](file:///Users/macos/Desktop/Claude/OpenMythos/tests/test_readme_claims.py#L63-L105) preset 表逐 cell 对 `variants.py`;context/output 使用 1024 进制,`131072` 正确显示为 `128k`。
 - [tests/test_readme_claims.py:110-143](file:///Users/macos/Desktop/Claude/OpenMythos/tests/test_readme_claims.py#L110-L143) 新增 badge 包名、AdamW、数据集、tokenizer、调度、Flash 机制对源;GradScaler 检查改为同时要求“无 scaler”时 README 明示无动态 scaling。
-- [tests/test_instruction_mirror.py:37-41](file:///Users/macos/Desktop/Claude/OpenMythos/tests/test_instruction_mirror.py#L37-L41) 新增 AGENTS/CLAUDE 规范化双向精确比较,历史 `CLAUDE.md/CLAUDE.md` 成对名称用占位符保护。
+- [tests/test_instruction_mirror.py:37-41](file:///Users/macos/Desktop/Claude/OpenMythos/tests/test_instruction_mirror.py#L37-L41) 新增 AGENTS/CLAUDE 规范化双向精确比较,历史 `AGENTS.md/CLAUDE.md` 成对名称用占位符保护。
 
 ### 📊 测试变化
 - before:384 passed / 0 skipped / 3 warnings → after:**391 passed / 0 skipped / 3 warnings**(+7)
@@ -668,7 +668,7 @@ All work in this project must reference the phase/item below when opening a PR (
 ### 🔑 关键决策 / 发现
 - **Flash 声明是机制谎言,不是措辞问题**:代码只有 SDPA,安装 extra 不会启用独立 FlashAttention 2 路径;测试直接扫 attention 源码并禁 README 声称。
 - **preset 表单位必须固定进制**:131072 是 128k,不是 131k;校验器与 README 都按 1024 进制,避免“看起来合理”的假数字。
-- **镜像测试要保护成对文件名**:盲目替换会把历史 `CLAUDE.md/CLAUDE.md` 塌成 `CLAUDE.md/CLAUDE.md`;占位符 round-trip 既允许 harness 差异,又要求其余内容逐字一致。
+- **镜像测试要保护成对文件名**:盲目替换会把历史 `AGENTS.md/CLAUDE.md` 塌成 `CLAUDE.md/CLAUDE.md`;占位符 round-trip 既允许 harness 差异,又要求其余内容逐字一致。
 
 ### 🧭 留到下阶段
 - 补 P0.1/P0.3 指定回归(公共 star import、全零 topk),关闭审计剩余验收缺口。
@@ -1417,7 +1417,7 @@ CI 侧共 **6 条 payload**(PR #8 ×2 + PR #10 ×2 + trunk ×2;其中最早一�
   ②git 追踪真实生产密钥(.env.production / nginx/key.key 私钥 / API key 文档)
   ——推 GitHub(即使私有仓)等于密钥交第三方托管且历史不可清洗。选项
   (原样推/剥离历史/只推头/暂不推)呈报后用户选**暂不推**,本地保留
-- fork 推送:CLAUDE.md/CLAUDE.md 日志提交 77069c5 已推 Goinbit/OpenMythos
+- fork 推送:AGENTS.md/CLAUDE.md 日志提交 77069c5 已推 Goinbit/OpenMythos
 
 ### 📊 测试变化
 - 无代码变更(纯流程操作)

@@ -92,3 +92,30 @@ class TestGateBenchDeviceThreading:
         meta = gpu_evidence.payload_meta(device=torch.device("cpu"), preset="mythos_3b")
         assert meta["device"] == "cpu"
         assert meta["preset"] == "mythos_3b"
+
+
+class TestProductionScalerContract:
+    """Pins the ``_make_grad_scaler(device_type, *, enabled)`` call shape.
+
+    The GPU-box crash (bare positional call -> missing keyword-only
+    ``enabled``) is exactly what this guards: the CPU guard path never
+    reached the factory. Regression name: contract, not behaviour.
+    """
+
+    def test_wrapper_passes_device_type_and_enabled(self, monkeypatch):
+        captured = {}
+
+        def fake_factory(device_type, *, enabled):
+            captured["device_type"] = device_type
+            captured["enabled"] = enabled
+            return object()
+
+        monkeypatch.setattr(gpu_evidence, "_make_grad_scaler", fake_factory)
+        gpu_evidence._production_scaler(torch.device("cuda"), fp16_enabled=True)
+        assert captured == {"device_type": "cuda", "enabled": True}
+
+    def test_real_factory_accepts_wrapper_call_shape(self):
+        scaler = gpu_evidence._production_scaler(
+            torch.device("cpu"), fp16_enabled=False
+        )
+        assert not scaler.is_enabled()  # cpu -> disabled scaler, no crash
