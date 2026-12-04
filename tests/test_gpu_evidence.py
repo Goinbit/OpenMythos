@@ -141,7 +141,6 @@ class TestCastRealFloats:
 class TestDtypeBridge:
     def test_grouped_mm_consistent_casts_mat_a(self):
         import torch
-        import torch.nn.functional as F
 
         captured = {}
 
