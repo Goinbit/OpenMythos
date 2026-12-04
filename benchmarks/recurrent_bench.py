@@ -6,12 +6,16 @@ import dataclasses
 import json
 import platform
 import statistics
+import sys
 import time
+from pathlib import Path
 
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from open_mythos import MythosConfig, OpenMythos, RecurrentBlock
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from open_mythos import MythosConfig, OpenMythos, RecurrentBlock  # noqa: E402
 from open_mythos.primitives.rope import loop_index_embedding, precompute_rope_freqs
 
 

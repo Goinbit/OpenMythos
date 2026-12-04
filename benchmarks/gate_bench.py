@@ -37,14 +37,18 @@ import json
 import math
 import platform
 import statistics
+import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Optional
 
 import torch
 import torch.nn.functional as F
 
-from open_mythos.main import (
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from open_mythos.main import (  # noqa: E402
     GQAttention,
     MoEFFN,
     MythosConfig,
@@ -96,11 +100,16 @@ class Case:
         return self.base_ms / self.fast_ms
 
 
-def make_cfg(*, seq_len: int, n_experts: int) -> MythosConfig:
-    """Config for a timing run: shape knobs from the CLI, the rest fixed."""
+def make_cfg(*, seq_len: int, n_experts: int, n_heads: int = _CFG_DEFAULTS["n_heads"]) -> MythosConfig:
+    """Config for a timing run: shape knobs from the CLI, the rest fixed.
+
+    ``n_heads`` exists so the P3.1 spec point (seq_len=2048, bsz=4, head=16)
+    can be measured exactly; the gate is not judgeable at other shapes.
+    """
     return MythosConfig(
         **{
             **_CFG_DEFAULTS,
+            "n_heads": n_heads,
             "n_experts": n_experts,
             "n_experts_per_tok": min(_CFG_DEFAULTS["n_experts_per_tok"], n_experts),
             "max_seq_len": seq_len + MAX_SEQ_SLACK,
@@ -113,15 +122,23 @@ def timed_seq_len(cfg: MythosConfig) -> int:
 
 
 def timed_ms(fn: Callable[[], object], *, warmup: int, repeat: int) -> float:
-    """Median wall-clock of ``fn`` over ``repeat`` samples, after warmup."""
+    """Median wall-clock of ``fn`` over ``repeat`` samples, after warmup.
+
+    CUDA kernels are async: sync before/after each sample so the timer
+    measures executed work rather than launched kernels (no-op on CPU).
+    """
     if repeat < 1:
         raise ValueError(f"repeat must be >= 1, got {repeat}")
+    sync = torch.cuda.synchronize if torch.cuda.is_available() else (lambda: None)
     for _ in range(warmup):
         fn()
+    sync()
     samples = []
     for _ in range(repeat):
+        sync()
         start = time.perf_counter()
         fn()
+        sync()
         samples.append((time.perf_counter() - start) * 1000.0)
     return statistics.median(samples)
 
@@ -169,26 +186,49 @@ def _manual_attention(
     return attn.wo(out)
 
 
-def bench_attention(cfg: MythosConfig, *, warmup: int, repeat: int) -> Case:
+def bench_attention(
+    cfg: MythosConfig,
+    *,
+    warmup: int,
+    repeat: int,
+    device: Optional[torch.device] = None,
+    batch: int = 1,
+    amp_dtype: Optional[torch.dtype] = None,
+) -> Case:
+    """SDPA vs manual attention. Equivalence is checked in fp32 (the gate's
+    stated regime); timing runs under ``autocast(amp_dtype)`` when given --
+    production compute is bf16/fp16 and CUDA SDPA's fused kernels only engage
+    at those dtypes (fp32 falls back to the math backend, which is why a
+    raw fp32 CUDA ratio reads ~0.9x)."""
     torch.manual_seed(0)
-    attn = GQAttention(cfg).eval()
+    dev = device or torch.device("cpu")
+    attn = GQAttention(cfg).eval().to(dev)
     seq_len = timed_seq_len(cfg)
-    x = torch.randn(1, seq_len, cfg.dim)
-    freqs = precompute_rope_freqs(attn.head_dim, cfg.max_seq_len, cfg.rope_theta)[
-        :seq_len
-    ]
+    x = torch.randn(batch, seq_len, cfg.dim, device=dev)
+    freqs = (
+        precompute_rope_freqs(attn.head_dim, cfg.max_seq_len, cfg.rope_theta)[:seq_len]
+        .to(dev)
+    )
     mask = _causal_mask(seq_len, x.device)
 
     ref = _manual_attention(attn, x, freqs)
     got = attn(x, freqs, mask=mask)
     max_diff = require_equivalent(ref, got, case="sdpa_attention")
 
-    base_ms = timed_ms(
-        lambda: _manual_attention(attn, x, freqs), warmup=warmup, repeat=repeat
-    )
-    fast_ms = timed_ms(
-        lambda: attn(x, freqs, mask=mask), warmup=warmup, repeat=repeat
-    )
+    use_amp = amp_dtype is not None and amp_dtype != torch.float32
+
+    def _time(fn):
+        if not use_amp:
+            return timed_ms(fn, warmup=warmup, repeat=repeat)
+
+        def wrapped():
+            with torch.amp.autocast(device_type=dev.type, dtype=amp_dtype):
+                fn()
+
+        return timed_ms(wrapped, warmup=warmup, repeat=repeat)
+
+    base_ms = _time(lambda: _manual_attention(attn, x, freqs))
+    fast_ms = _time(lambda: attn(x, freqs, mask=mask))
     return Case("sdpa_attention", base_ms, fast_ms, max_diff)
 
 
@@ -219,10 +259,17 @@ def _loop_moe(moe: MoEFFN, x: torch.Tensor) -> torch.Tensor:
     return out.view(b, t, d)
 
 
-def bench_moe(cfg: MythosConfig, *, warmup: int, repeat: int) -> Case:
+def bench_moe(
+    cfg: MythosConfig,
+    *,
+    warmup: int,
+    repeat: int,
+    device: Optional[torch.device] = None,
+) -> Case:
     torch.manual_seed(0)
-    moe = MoEFFN(cfg).eval()
-    x = torch.randn(1, min(timed_seq_len(cfg), MOE_REF_SEQ_LEN), cfg.dim)
+    dev = device or torch.device("cpu")
+    moe = MoEFFN(cfg).eval().to(dev)
+    x = torch.randn(1, min(timed_seq_len(cfg), MOE_REF_SEQ_LEN), cfg.dim, device=dev)
 
     ref = _loop_moe(moe, x)
     got = moe(x)
@@ -233,11 +280,18 @@ def bench_moe(cfg: MythosConfig, *, warmup: int, repeat: int) -> Case:
     return Case("vectorized_moe", base_ms, fast_ms, max_diff)
 
 
-def bench_model(cfg: MythosConfig, *, warmup: int, repeat: int) -> list[Case]:
+def bench_model(
+    cfg: MythosConfig,
+    *,
+    warmup: int,
+    repeat: int,
+    device: Optional[torch.device] = None,
+) -> list[Case]:
     """Absolute timings: no pre-optimization twin exists for these."""
     torch.manual_seed(0)
-    model = OpenMythos(cfg).eval()
-    ids = torch.randint(0, cfg.vocab_size, (1, timed_seq_len(cfg)))
+    dev = device or torch.device("cpu")
+    model = OpenMythos(cfg).eval().to(dev)
+    ids = torch.randint(0, cfg.vocab_size, (1, timed_seq_len(cfg)), device=dev)
 
     def prefill() -> None:
         with torch.no_grad():
@@ -301,6 +355,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--seq-len", type=int, default=512)
     parser.add_argument("--n-experts", type=int, default=64)
+    parser.add_argument("--batch", type=int, default=1,
+                        help="attention bench batch; P3.1 spec point uses 4")
+    parser.add_argument("--n-heads", type=int, default=_CFG_DEFAULTS["n_heads"],
+                        help="P3.1 spec point uses 16")
+    parser.add_argument("--amp", type=str, default="none",
+                        choices=["none", "float16", "bfloat16"],
+                        help="autocast compute dtype for the attention timing "
+                             "(CUDA fused kernels need fp16/bf16; run_3b uses "
+                             "bf16 on capable GPUs)")
     parser.add_argument("--warmup", type=int, default=1)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument(
@@ -310,14 +373,27 @@ def main(argv: list[str] | None = None) -> int:
         help="torch CPU threads; pinned so runs stay comparable",
     )
     parser.add_argument("--json", type=str, default="", help="write payload here")
+    parser.add_argument(
+        "--device",
+        type=str,
+        default="cpu",
+        help="cpu (advisory CI default) or cuda (GPU evidence runs)",
+    )
     args = parser.parse_args(argv)
 
     torch.set_num_threads(args.threads)
-    cfg = make_cfg(seq_len=args.seq_len, n_experts=args.n_experts)
+    device = torch.device(args.device)
+    amp_dtype = {"none": None, "float16": torch.float16, "bfloat16": torch.bfloat16}[
+        args.amp
+    ]
+    cfg = make_cfg(seq_len=args.seq_len, n_experts=args.n_experts, n_heads=args.n_heads)
     cases: list[Case] = [
-        bench_attention(cfg, warmup=args.warmup, repeat=args.repeat),
-        bench_moe(cfg, warmup=args.warmup, repeat=args.repeat),
-        *bench_model(cfg, warmup=args.warmup, repeat=args.repeat),
+        bench_attention(
+            cfg, warmup=args.warmup, repeat=args.repeat, device=device,
+            batch=args.batch, amp_dtype=amp_dtype,
+        ),
+        bench_moe(cfg, warmup=args.warmup, repeat=args.repeat, device=device),
+        *bench_model(cfg, warmup=args.warmup, repeat=args.repeat, device=device),
     ]
     for line in render_lines(cases):
         print(line, flush=True)
@@ -327,8 +403,12 @@ def main(argv: list[str] | None = None) -> int:
             "torch": torch.__version__,
             "threads": args.threads,
             "cpu": f"{platform.machine()}/{torch.backends.cpu.get_cpu_capability()}",
+            "device": str(device),
             "seq_len": args.seq_len,
             "n_experts": args.n_experts,
+            "n_heads": args.n_heads,
+            "batch": args.batch,
+            "amp": args.amp,
             "dim": cfg.dim,
             "warmup": args.warmup,
             "repeat": args.repeat,

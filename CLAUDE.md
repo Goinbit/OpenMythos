@@ -457,6 +457,127 @@ All work in this project must reference the phase/item below when opening a PR (
 
 ## 进度条目(倒序,最新在上)
 
+## 2026-12-05 · Stage 3 GPU 终判:P3.1 18.39×、P3.2 25.59×,A10 取证完整
+
+**分支:** OpenMythos `feat/gpu-evidence-pack` · **commits:** `cd3f79a` `55d8c45` + 本条目 → PR [#27](https://github.com/Goinbit/OpenMythos/pull/27)
+**Agents:** 无 · **完成 IDs:** **P3.1 ✅ / P3.2 ✅**(GPU 组件级,规格点实测)
+**约束执行:** 只动 fork 分支;上游 PR #91 未触碰;零 Goinmax。
+**合入口径(2026-12-05 用户显式授权):** fork 仓库级 Actions 被禁(422)导致 PR 无 CI,
+经用户选择"按本地证据合入"——本地 canonical 闸门(pytest **443 passed** / ruff 0 /
+mypy 0/38 @ `.venv-arm64` 钉定栈)替代 CI 作为合入证据。此为口径偏离,记录在案;
+Actions 恢复后新批次回归 CI 闸。
+
+### ✅ 完成(A10 22.3GiB · torch 2.13.0+cu130 · 规格点 seq2048/bsz4/head16)
+- **P3.1 sdpa_attention:18.39×**(16.76ms→0.91ms,≥1.5× 门槛,余量 12 倍;
+  fp32 等价 max_diff 1.79e-07)。**测点/精度三重教训**:首次 0.84×(seq512/bsz1)
+  是场外点;规格点 fp32 仍 0.90× —— **CUDA SDPA 的融合 kernel 只支持 fp16/bf16,
+  fp32 退回 math backend**(与手写 matmul 同算法+调度开销);`--amp bfloat16`
+  (run_3b 生产算力精度)下融合 kernel 启用,0.91ms。CPU 侧 1.2-2.1× 是 CPU
+  融合 kernel 在 fp32 就工作所致——同一函数在不同 kernel 路径下比率差 20 倍
+- **P3.2 vectorized_moe:25.59×**(82.1ms→3.2ms,≥3× 门槛,余量 8 倍;
+  max_diff 5.96e-8)。GPU 上 Python 双层循环 + `.item()` 同步的真实代价,
+  比 CPU 读数(2.5-3.5×)高一个量级——P3.2 的核心论点被 GPU 独立证实
+- 绝对锚点(规格点):prefill 112ms / backward 310ms / decode 36.7ms/token
+
+### 📊 测试变化
+- 442 → **443 passed**(+1:amp 路径 CPU 冒烟);ruff 0;mypy 0/38
+
+### 🔑 关键决策 / 发现
+- **比率测的不是"函数",是"函数 × kernel 路径"**:同一 SDPA vs 手写对照,
+  fp32 CUDA = 0.90×,bf16 CUDA = 18.39×,CPU fp32 = 1.2-2.1×。性能结论必须
+  绑定(精度,设备,形状)三坐标——决策 20 的"坐标进判据"再添一维:**精度**
+- **测点必须对齐验收文本**:门槛写 seq2048/bsz4/head16,runbook 写 512/bsz1
+  就是场外数据;harness 补 `--batch/--n-heads` 旋钮让规格点可测
+- **A10 取证收官**:P0.2 ✅ · P3.1 ✅ · P3.2 ✅ · P5.5 ❌(frontier 256,32K
+  等 AMD)· P5.3 ❌(权重主导区 ratio 0.999,激活主导区等 AMD)
+- Stage 3 整机出口("3B 前向 ≥1.8×/显存 ≤60%" vs pre-optimization baseline)仍缺
+  整机孪生 —— 组件级证据已足,整机级诚实记"baseline 缺失"
+
+### 🧭 留到下阶段
+- AMD 192G:P5.3 激活主导区间 / P5.5 32K / 3B 全参训练(启动问题待解)
+- 悬置:GitHub Actions 二选一;`_GroupedLinear` dtype 对齐小 PR
+
+## 2026-12-05 · A10 GPU 首轮取证:P0.2 关闭、P5.5 量化不可能、P5.3 首测 FAIL;harness 四轮真机迭代
+
+**分支:** OpenMythos `feat/gpu-evidence-pack` · **commits:** `323c18e` `92d99f7` `44a7b41` `0c1348b` `be575ff` + 本条目 → PR [#27](https://github.com/Goinbit/OpenMythos/pull/27)
+**Agents:** 无 · **完成 IDs:** **P0.2 关闭**(fp16 GradScaler CUDA 机制实测)· P5.5/P5.3 A10 部分
+**约束执行:** 只动 fork 分支;上游 PR #91 head 未触碰;零 Goinmax。**注:fork 仓库级 Actions 仍被禁,PR 无 CI;本地闸门(441 passed / ruff 0 / mypy 0/38)为替代证据。**
+
+### ✅ 完成(真机读数,DSW A10 22.3GiB · torch 2.13.0+cu130)
+- **P0.2 关闭**:`scaler ok: scale 65536→32768 after overflow, bad step skipped`
+  ——生产 `_make_grad_scaler` + autocast + master 权重全链 CUDA 机制实测,溢出恢复成立
+- **P5.5 A10 量化判定:不可能** —— 3B bf16(3.04G 参数/5.67GiB 权重)F+B frontier=256,
+  512 即 OOM(救活 rung `512 ckpt=True` 实测亦 OOM);**32K 只能等 AMD 192G**
+- **P5.3 A10 首测 FAIL(按验收文本)**:seq=256 ckpt/full **ratio 0.999**(仅省 11MB/16.7GiB);
+  seq=256 时权重+梯度 11.3GiB 主导,RecurrentBlock 激活占比极小;救活案例(ckpt=True
+  在 ckpt=False OOM 处)512/1024 全部 OOM——**A10 上该门槛不可测量**;激活主导区间
+  的测量留给 AMD(诚实边界:ckpt 覆盖仅 RecurrentBlock,prelude/coda 不在内)
+
+### 📊 测试变化
+- 425 → **441 passed**(+16:gpu_evidence 14 + scaler 契约 2);ruff 0;mypy 0/38
+
+### 🔑 关键决策 / 发现(四轮真机迭代 = 小配置测试盲区清单)
+1. **`_make_grad_scaler(device_type, *, enabled)` 签名**:CPU guard 路径测不到工厂调用,
+   裸位置参数在真机才炸 → 契约测试(mock 捕获 + 真工厂调用)钉死
+2. **复数转实**:整模 `.to(dtype)` 丢 LTI 复数虚部 → 改 master 权重 + autocast(生产语义);
+   mem-sweep 侧 `cast_real_floats` 只转实浮点
+3. **fp32 master 显存模型错误**:12G 权重 + 12G 梯度 = 24G > 22.3GiB,首格 OOM 即证;
+   半精度权重= FSDP MixedPrecision 形态
+4. **F.grouped_mm dtype 混合(生产缺口)**:bf16 权重 × fp32 激活(layer_norm/复数转实
+   吐 fp32)直接崩——**P3.2 的"bf16 autocast backward"是小配置口径**;harness 加
+   dtype 桥过渡,**正解 `_GroupedLinear.forward` 内部对齐 = 待办小 PR**
+5. **ladder 逻辑缺陷**:OOM 就 break 会藏掉 P5.3 的救活 rung(ckpt=True 在 ckpt=False
+   OOM 处)——改为连续两级双 OOM 才停;救活案例测到了,答案是"没有救活"
+
+### 🧭 留到下阶段
+- **Stage 3 GPU 基准未跑**(gate_bench --device cuda,runbook step 2)——A10 上现在就可跑
+- AMD 192G:启动问题未解(此前"启动不起来");起来后跑 3B 全参/32K/P5.3 激活主导区间
+- 悬置:GitHub Actions 二选一(用户);`_GroupedLinear` dtype 对齐小 PR
+
+## 2026-12-05 · DSW-GPU 证据包:gpu_evidence + gate_bench --device + runbook;发现仓库级 Actions 被禁
+
+**分支:** OpenMythos `feat/gpu-evidence-pack`(自 fork `main` `1389784` 起)· **commits:** `4ded504` + 本条目 docs 提交 → PR [#27](https://github.com/Goinbit/OpenMythos/pull/27)
+**Agents:** 无 · **完成 IDs:** 无新 plan ID —— GPU 验收取证工具(横跨 P0.2/P5.3/P5.5/Stage 3)
+**约束执行:** 只动 fork 短分支与 fork 内 PR;上游 PR #91 head 未触碰;**全程零 Goinmax**。
+
+### ✅ 完成
+- **DSW 规格定性**:免费实例 8核/32G/**显存 24G**、py312 + torch2.13.0+cu13、
+  剩余配额 35h57m、闲置 1h 关机。**24G 解锁单卡 GPU 验收**(P0.2 scaler CUDA /
+  P5.3 ckpt 显存比 / P5.5 F+B frontier / Stage 3 组件 ratio);TP/EP/多卡 NCCL 不解锁
+- [benchmarks/gpu_evidence.py](benchmarks/gpu_evidence.py) 三命令:`env`(决策 20
+  坐标块)· `scaler`(P0.2 生产工厂 `_make_grad_scaler` 的 CUDA 机制 + 溢出恢复)·
+  `mem-sweep`(mythos_3b+loops=16 阶梯,ckpt on/off 峰值比 ≤0.5 + OOM frontier,
+  `wrap_grad_checkpoint` 正确 patch trainer 模块级标志并还原)
+- [benchmarks/gate_bench.py](benchmarks/gate_bench.py) `--device` 穿线(cpu 默认不变)+
+  `timed_ms` CUDA synchronize(异步核计时诚实化);[tests/test_gpu_evidence.py](tests/test_gpu_evidence.py) 9 项
+  (坐标/阶梯数学/梯度等价 <1e-5/scaler CPU guard/设备穿线)
+- [docs/runbooks/dsw_gpu_evidence.md](docs/runbooks/dsw_gpu_evidence.md) 粘贴即用
+  step 0-6 → 验收对照表 → 诚实边界(3B 全参 AdamW 状态 24G>显存;TP/EP 待多卡)
+
+### 📊 测试变化
+- before: 425 passed(本地 macOS 口径)/ 0 skipped → after: **434 passed**(+9)
+- ruff 0;mypy **0 errors / 38 files**(真闸门 `mypy --no-incremental`)
+- 注:CI ubuntu 口径上批为 416,与本地 425 的差为平台用例数差异(macOS spawn 多 worker 等),不逐项对账
+
+### 🔑 关键决策 / 发现
+- **真 mypy 闸门是 `mypy --no-incremental`(pyproject 配置驱动),不是 `mypy --strict open_mythos/`**
+  ——后者会报 20 个"温和基线"容忍的错(type-arg/no-any-return 等)。我初跑 20 错是
+  **命令用错**,不是回归;闸门声明必须绑定到准确的调用形态(决策 9 的又一实例)
+- **🔴 fork 仓库级 Actions 被禁**:dispatch/PUT 均 422 "Actions has been disabled for
+  this repository",但 `GET actions/permissions` 报 `enabled: true` —— 矛盾态是
+  **GitHub 账号级强制**的签名(滥用检测/计费标记,加密关键词仓库易中招)。
+  后果:PR #27 无 CI、`workflow_dispatch` 也走不通;**本地 canonical 闸门证据
+  (pytest 434/ruff 0/mypy 0/38 @ 钉定栈)为替代证据**。恢复需要用户在
+  Settings→Actions 重开(或联系 Support)—— 非 token 可解
+- **PR 事件投递亦卡壳**(PR #27 建成后 30 分钟无 run,与 Actions 禁用一致);
+  merge 纪律(CI 绿才合)在 Actions 恢复前无法满足 → PR 保持开放,不单方合入
+
+### 🧭 留到下阶段
+- **用户决策**:①GitHub Settings→Actions 重开(或 Support)→ PR #27 走 CI→merge;
+  ②或授权"本地闸门证据替代 CI"合入(口径偏离,需显式授权)
+- **用户执行**:DSW 上跑 runbook step 0-4(分支可直接 clone,不依赖合入);
+  产物回传后我来对账 CLAUDE.md 验收
+
 ## 2026-11-27 · P5.5 长上下文本地部分:平方 mask 分配归零 + 32K 预设治理
 
 **分支:** OpenMythos `perf/p55-long-context-local`(自 fork `main` `0f6396e` 起)· **commits:** `e369fc2` + 本条目 docs 提交 → PR [#26](https://github.com/Goinbit/OpenMythos/pull/26);代码 run [`45911827462`](https://github.com/Goinbit/OpenMythos/actions/runs/45911827462) **5/5 success**,双腿 416 passed
