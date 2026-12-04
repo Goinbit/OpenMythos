@@ -194,17 +194,30 @@ def run_mem_sweep(
     """
     _require_cuda(device)
     rows: list[dict[str, Any]] = []
-    for spec in build_ladder(seq_lens, (False, True)):
-        try:
-            torch.cuda.empty_cache()
-            with dtype_bridge():
-                _run_one_sweep(spec, cfg, device, dtype, batch, rows)
-        except torch.cuda.OutOfMemoryError:
-            rows.append({"seq": spec["seq"], "ckpt": spec["ckpt"], "peak_bytes": OOM})
-            torch.cuda.empty_cache()
-            break
-        finally:
-            torch.cuda.empty_cache()
+    dead_levels = 0
+    for seq in seq_lens:
+        level_all_oom = True
+        for ckpt in (False, True):
+            spec = {"seq": seq, "ckpt": ckpt}
+            try:
+                torch.cuda.empty_cache()
+                with dtype_bridge():
+                    _run_one_sweep(spec, cfg, device, dtype, batch, rows)
+                level_all_oom = False
+            except torch.cuda.OutOfMemoryError:
+                rows.append({"seq": seq, "ckpt": ckpt, "peak_bytes": OOM})
+                torch.cuda.empty_cache()
+            finally:
+                torch.cuda.empty_cache()
+        # OOM must NOT stop the ladder: the ckpt=True rung of a seq whose
+        # ckpt=False rung OOMed is exactly the rescue case P5.3 is about.
+        # Stop only after two consecutive seq levels where BOTH variants OOM.
+        if level_all_oom:
+            dead_levels += 1
+            if dead_levels >= 2:
+                break
+        else:
+            dead_levels = 0
     return {"rows": rows, "summary": summarize_rows(rows)}
 
 

@@ -160,3 +160,38 @@ class TestDtypeBridge:
         with gpu_evidence.dtype_bridge():
             assert F.grouped_mm is not before
         assert F.grouped_mm is before
+
+
+class TestSweepContinuesPastOOM:
+    def test_ckpt_rescue_case_is_observable(self, monkeypatch):
+        """OOM on ckpt=False must not hide the ckpt=True rescue rung."""
+        calls = []
+
+        def fake_run(spec, cfg, device, dtype, batch, rows):
+            calls.append((spec["seq"], spec["ckpt"]))
+            if not spec["ckpt"]:
+                raise torch.cuda.OutOfMemoryError("simulated")
+            rows.append({"seq": spec["seq"], "ckpt": spec["ckpt"], "peak_bytes": 100})
+
+        monkeypatch.setattr(gpu_evidence, "_require_cuda", lambda d: None)
+        monkeypatch.setattr(gpu_evidence, "_run_one_sweep", fake_run)
+        out = gpu_evidence.run_mem_sweep(
+            gate_bench.make_cfg(seq_len=8, n_experts=2),
+            torch.device("cpu"), [256, 512],
+        )
+        assert (512, True) in calls  # rescue rung attempted
+        assert out["summary"]["p55_frontier_ckpt_on"] == 512
+
+    def test_stops_after_two_double_oom_levels(self, monkeypatch):
+        def fake_run(spec, cfg, device, dtype, batch, rows):
+            raise torch.cuda.OutOfMemoryError("simulated")
+
+        monkeypatch.setattr(gpu_evidence, "_require_cuda", lambda d: None)
+        monkeypatch.setattr(gpu_evidence, "_run_one_sweep", fake_run)
+        out = gpu_evidence.run_mem_sweep(
+            gate_bench.make_cfg(seq_len=8, n_experts=2),
+            torch.device("cpu"), [256, 512, 1024, 2048],
+        )
+        # 2 double-OOM levels (256,512) then stop: 4 rungs x 2 = 8 rows, no 1024
+        assert len(out["rows"]) == 4
+        assert all(r["seq"] <= 512 for r in out["rows"])
