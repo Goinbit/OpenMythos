@@ -100,11 +100,16 @@ class Case:
         return self.base_ms / self.fast_ms
 
 
-def make_cfg(*, seq_len: int, n_experts: int) -> MythosConfig:
-    """Config for a timing run: shape knobs from the CLI, the rest fixed."""
+def make_cfg(*, seq_len: int, n_experts: int, n_heads: int = _CFG_DEFAULTS["n_heads"]) -> MythosConfig:
+    """Config for a timing run: shape knobs from the CLI, the rest fixed.
+
+    ``n_heads`` exists so the P3.1 spec point (seq_len=2048, bsz=4, head=16)
+    can be measured exactly; the gate is not judgeable at other shapes.
+    """
     return MythosConfig(
         **{
             **_CFG_DEFAULTS,
+            "n_heads": n_heads,
             "n_experts": n_experts,
             "n_experts_per_tok": min(_CFG_DEFAULTS["n_experts_per_tok"], n_experts),
             "max_seq_len": seq_len + MAX_SEQ_SLACK,
@@ -187,12 +192,13 @@ def bench_attention(
     warmup: int,
     repeat: int,
     device: Optional[torch.device] = None,
+    batch: int = 1,
 ) -> Case:
     torch.manual_seed(0)
     dev = device or torch.device("cpu")
     attn = GQAttention(cfg).eval().to(dev)
     seq_len = timed_seq_len(cfg)
-    x = torch.randn(1, seq_len, cfg.dim, device=dev)
+    x = torch.randn(batch, seq_len, cfg.dim, device=dev)
     freqs = (
         precompute_rope_freqs(attn.head_dim, cfg.max_seq_len, cfg.rope_theta)[:seq_len]
         .to(dev)
@@ -335,6 +341,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--seq-len", type=int, default=512)
     parser.add_argument("--n-experts", type=int, default=64)
+    parser.add_argument("--batch", type=int, default=1,
+                        help="attention bench batch; P3.1 spec point uses 4")
+    parser.add_argument("--n-heads", type=int, default=_CFG_DEFAULTS["n_heads"],
+                        help="P3.1 spec point uses 16")
     parser.add_argument("--warmup", type=int, default=1)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument(
@@ -354,9 +364,12 @@ def main(argv: list[str] | None = None) -> int:
 
     torch.set_num_threads(args.threads)
     device = torch.device(args.device)
-    cfg = make_cfg(seq_len=args.seq_len, n_experts=args.n_experts)
+    cfg = make_cfg(seq_len=args.seq_len, n_experts=args.n_experts, n_heads=args.n_heads)
     cases: list[Case] = [
-        bench_attention(cfg, warmup=args.warmup, repeat=args.repeat, device=device),
+        bench_attention(
+            cfg, warmup=args.warmup, repeat=args.repeat, device=device,
+            batch=args.batch,
+        ),
         bench_moe(cfg, warmup=args.warmup, repeat=args.repeat, device=device),
         *bench_model(cfg, warmup=args.warmup, repeat=args.repeat, device=device),
     ]
@@ -371,6 +384,8 @@ def main(argv: list[str] | None = None) -> int:
             "device": str(device),
             "seq_len": args.seq_len,
             "n_experts": args.n_experts,
+            "n_heads": args.n_heads,
+            "batch": args.batch,
             "dim": cfg.dim,
             "warmup": args.warmup,
             "repeat": args.repeat,
