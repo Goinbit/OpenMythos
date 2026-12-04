@@ -193,12 +193,25 @@ def run_mem_sweep(
         ids: torch.Tensor | None = None
         try:
             torch.cuda.empty_cache()
-            model = _model_factory(cfg).to(device)  # master dtype, complex intact
+            model = _model_factory(cfg).to(device)
+            if dtype != torch.float32:
+                # Weight+grad memory scales with weight dtype; fp32 master
+                # (12GB weights + 12GB grads) exceeds a 24G card before any
+                # activation. Half weights = the FSDP MixedPrecision shape.
+                cast_real_floats(model, dtype)
             if spec["ckpt"]:
                 wrap_grad_checkpoint(model)
             ids = torch.randint(
                 0, cfg.vocab_size, (batch, spec["seq"]), device=device
             )
+            if spec == build_ladder(seq_lens, (False, True))[0]:
+                n_params = sum(v.numel() for v in model.parameters())
+                print(
+                    f"[gpu-evidence] model: {n_params/1e9:.2f}G params, "
+                    f"allocated after load: "
+                    f"{torch.cuda.memory_allocated(device)/1024**3:.2f} GiB",
+                    flush=True,
+                )
             peak = measure_peak_bytes(
                 model, ids, device, vocab=cfg.vocab_size, amp_dtype=dtype
             )
@@ -249,6 +262,23 @@ def _production_scaler(device: torch.device, *, fp16_enabled: bool) -> Any:
     call crashed on the GPU box: tests only exercised the CPU guard path).
     """
     return _make_grad_scaler(device.type, enabled=fp16_enabled)
+
+
+def cast_real_floats(model: torch.nn.Module, dtype: torch.dtype) -> None:
+    """Cast real-floating params/buffers to ``dtype`` in place; complex stays.
+
+    Blanket ``.to(dtype=...)`` discards the imaginary part of the complex
+    primitives (Casting-complex UserWarning seen on the A10 box). Gradients
+    follow weight dtype, so this also halves the grad memory — matching the
+    FSDP MixedPrecision shape that production training actually runs.
+    """
+    for module in model.modules():
+        for _, param in module.named_parameters(recurse=False):
+            if param.is_floating_point():
+                param.data = param.data.to(dtype=dtype)
+        for name, buf in module.named_buffers(recurse=False):
+            if buf.is_floating_point():
+                module._buffers[name] = buf.to(dtype=dtype)
 
 
 def scaler_smoke(device: torch.device) -> dict[str, Any]:
@@ -353,6 +383,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     for row in out["rows"]:
         print(f"[gpu-evidence] seq={row['seq']} ckpt={row['ckpt']} "
               f"peak={row['peak_bytes']}")
+    if out["rows"] and out["rows"][0]["peak_bytes"] == OOM:
+        print("[gpu-evidence] NOTE: first rung OOMed at this dtype — "
+              "weight+grad memory alone exceeds VRAM; try --dtype bfloat16")
     print(f"[gpu-evidence] summary: {json.dumps(out['summary'])}")
     if args.json:
         Path(args.json).write_text(json.dumps(out, indent=2), encoding="utf-8")

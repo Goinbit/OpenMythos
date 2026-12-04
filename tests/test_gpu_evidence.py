@@ -119,3 +119,20 @@ class TestProductionScalerContract:
             torch.device("cpu"), fp16_enabled=False
         )
         assert not scaler.is_enabled()  # cpu -> disabled scaler, no crash
+
+
+class TestCastRealFloats:
+    def test_casts_floats_preserves_complex(self):
+        import torch.nn as nn
+
+        class M(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.real = nn.Parameter(torch.ones(4, 4))
+                self.cplx = nn.Parameter(torch.ones(4, 4, dtype=torch.complex64))
+
+        m = M()
+        gpu_evidence.cast_real_floats(m, torch.float16)
+        assert m.real.dtype == torch.float16
+        assert m.cplx.dtype == torch.complex64  # imaginary part survives
+        assert m.cplx.imag.abs().sum() == 0  # untouched values intact
