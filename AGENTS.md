@@ -462,6 +462,10 @@ All work in this project must reference the phase/item below when opening a PR (
 **分支:** OpenMythos `feat/gpu-evidence-pack` · **commits:** `cd3f79a` `55d8c45` + 本条目 → PR [#27](https://github.com/Goinbit/OpenMythos/pull/27)
 **Agents:** 无 · **完成 IDs:** **P3.1 ✅ / P3.2 ✅**(GPU 组件级,规格点实测)
 **约束执行:** 只动 fork 分支;上游 PR #91 未触碰;零 Goinmax。
+**合入口径(2026-12-05 用户显式授权):** fork 仓库级 Actions 被禁(422)导致 PR 无 CI,
+经用户选择"按本地证据合入"——本地 canonical 闸门(pytest **443 passed** / ruff 0 /
+mypy 0/38 @ `.venv-arm64` 钉定栈)替代 CI 作为合入证据。此为口径偏离,记录在案;
+Actions 恢复后新批次回归 CI 闸。
 
 ### ✅ 完成(A10 22.3GiB · torch 2.13.0+cu130 · 规格点 seq2048/bsz4/head16)
 - **P3.1 sdpa_attention:18.39×**(16.76ms→0.91ms,≥1.5× 门槛,余量 12 倍;
