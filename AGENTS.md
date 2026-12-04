@@ -457,6 +457,50 @@ All work in this project must reference the phase/item below when opening a PR (
 
 ## 进度条目(倒序,最新在上)
 
+## 2026-12-05 · DSW-GPU 证据包:gpu_evidence + gate_bench --device + runbook;发现仓库级 Actions 被禁
+
+**分支:** OpenMythos `feat/gpu-evidence-pack`(自 fork `main` `1389784` 起)· **commits:** `4ded504` + 本条目 docs 提交 → PR [#27](https://github.com/Goinbit/OpenMythos/pull/27)
+**Agents:** 无 · **完成 IDs:** 无新 plan ID —— GPU 验收取证工具(横跨 P0.2/P5.3/P5.5/Stage 3)
+**约束执行:** 只动 fork 短分支与 fork 内 PR;上游 PR #91 head 未触碰;**全程零 Goinmax**。
+
+### ✅ 完成
+- **DSW 规格定性**:免费实例 8核/32G/**显存 24G**、py312 + torch2.13.0+cu13、
+  剩余配额 35h57m、闲置 1h 关机。**24G 解锁单卡 GPU 验收**(P0.2 scaler CUDA /
+  P5.3 ckpt 显存比 / P5.5 F+B frontier / Stage 3 组件 ratio);TP/EP/多卡 NCCL 不解锁
+- [benchmarks/gpu_evidence.py](benchmarks/gpu_evidence.py) 三命令:`env`(决策 20
+  坐标块)· `scaler`(P0.2 生产工厂 `_make_grad_scaler` 的 CUDA 机制 + 溢出恢复)·
+  `mem-sweep`(mythos_3b+loops=16 阶梯,ckpt on/off 峰值比 ≤0.5 + OOM frontier,
+  `wrap_grad_checkpoint` 正确 patch trainer 模块级标志并还原)
+- [benchmarks/gate_bench.py](benchmarks/gate_bench.py) `--device` 穿线(cpu 默认不变)+
+  `timed_ms` CUDA synchronize(异步核计时诚实化);[tests/test_gpu_evidence.py](tests/test_gpu_evidence.py) 9 项
+  (坐标/阶梯数学/梯度等价 <1e-5/scaler CPU guard/设备穿线)
+- [docs/runbooks/dsw_gpu_evidence.md](docs/runbooks/dsw_gpu_evidence.md) 粘贴即用
+  step 0-6 → 验收对照表 → 诚实边界(3B 全参 AdamW 状态 24G>显存;TP/EP 待多卡)
+
+### 📊 测试变化
+- before: 425 passed(本地 macOS 口径)/ 0 skipped → after: **434 passed**(+9)
+- ruff 0;mypy **0 errors / 38 files**(真闸门 `mypy --no-incremental`)
+- 注:CI ubuntu 口径上批为 416,与本地 425 的差为平台用例数差异(macOS spawn 多 worker 等),不逐项对账
+
+### 🔑 关键决策 / 发现
+- **真 mypy 闸门是 `mypy --no-incremental`(pyproject 配置驱动),不是 `mypy --strict open_mythos/`**
+  ——后者会报 20 个"温和基线"容忍的错(type-arg/no-any-return 等)。我初跑 20 错是
+  **命令用错**,不是回归;闸门声明必须绑定到准确的调用形态(决策 9 的又一实例)
+- **🔴 fork 仓库级 Actions 被禁**:dispatch/PUT 均 422 "Actions has been disabled for
+  this repository",但 `GET actions/permissions` 报 `enabled: true` —— 矛盾态是
+  **GitHub 账号级强制**的签名(滥用检测/计费标记,加密关键词仓库易中招)。
+  后果:PR #27 无 CI、`workflow_dispatch` 也走不通;**本地 canonical 闸门证据
+  (pytest 434/ruff 0/mypy 0/38 @ 钉定栈)为替代证据**。恢复需要用户在
+  Settings→Actions 重开(或联系 Support)—— 非 token 可解
+- **PR 事件投递亦卡壳**(PR #27 建成后 30 分钟无 run,与 Actions 禁用一致);
+  merge 纪律(CI 绿才合)在 Actions 恢复前无法满足 → PR 保持开放,不单方合入
+
+### 🧭 留到下阶段
+- **用户决策**:①GitHub Settings→Actions 重开(或 Support)→ PR #27 走 CI→merge;
+  ②或授权"本地闸门证据替代 CI"合入(口径偏离,需显式授权)
+- **用户执行**:DSW 上跑 runbook step 0-4(分支可直接 clone,不依赖合入);
+  产物回传后我来对账 AGENTS.md 验收
+
 ## 2026-11-27 · P5.5 长上下文本地部分:平方 mask 分配归零 + 32K 预设治理
 
 **分支:** OpenMythos `perf/p55-long-context-local`(自 fork `main` `0f6396e` 起)· **commits:** `e369fc2` + 本条目 docs 提交 → PR [#26](https://github.com/Goinbit/OpenMythos/pull/26);代码 run [`45911827462`](https://github.com/Goinbit/OpenMythos/actions/runs/45911827462) **5/5 success**,双腿 416 passed

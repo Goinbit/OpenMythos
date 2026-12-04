@@ -457,6 +457,50 @@ All work in this project must reference the phase/item below when opening a PR (
 
 ## 进度条目(倒序,最新在上)
 
+## 2026-12-05 · DSW-GPU 证据包:gpu_evidence + gate_bench --device + runbook;发现仓库级 Actions 被禁
+
+**分支:** OpenMythos `feat/gpu-evidence-pack`(自 fork `main` `1389784` 起)· **commits:** `4ded504` + 本条目 docs 提交 → PR [#27](https://github.com/Goinbit/OpenMythos/pull/27)
+**Agents:** 无 · **完成 IDs:** 无新 plan ID —— GPU 验收取证工具(横跨 P0.2/P5.3/P5.5/Stage 3)
+**约束执行:** 只动 fork 短分支与 fork 内 PR;上游 PR #91 head 未触碰;**全程零 Goinmax**。
+
+### ✅ 完成
+- **DSW 规格定性**:免费实例 8核/32G/**显存 24G**、py312 + torch2.13.0+cu13、
+  剩余配额 35h57m、闲置 1h 关机。**24G 解锁单卡 GPU 验收**(P0.2 scaler CUDA /
+  P5.3 ckpt 显存比 / P5.5 F+B frontier / Stage 3 组件 ratio);TP/EP/多卡 NCCL 不解锁
+- [benchmarks/gpu_evidence.py](benchmarks/gpu_evidence.py) 三命令:`env`(决策 20
+  坐标块)· `scaler`(P0.2 生产工厂 `_make_grad_scaler` 的 CUDA 机制 + 溢出恢复)·
+  `mem-sweep`(mythos_3b+loops=16 阶梯,ckpt on/off 峰值比 ≤0.5 + OOM frontier,
+  `wrap_grad_checkpoint` 正确 patch trainer 模块级标志并还原)
+- [benchmarks/gate_bench.py](benchmarks/gate_bench.py) `--device` 穿线(cpu 默认不变)+
+  `timed_ms` CUDA synchronize(异步核计时诚实化);[tests/test_gpu_evidence.py](tests/test_gpu_evidence.py) 9 项
+  (坐标/阶梯数学/梯度等价 <1e-5/scaler CPU guard/设备穿线)
+- [docs/runbooks/dsw_gpu_evidence.md](docs/runbooks/dsw_gpu_evidence.md) 粘贴即用
+  step 0-6 → 验收对照表 → 诚实边界(3B 全参 AdamW 状态 24G>显存;TP/EP 待多卡)
+
+### 📊 测试变化
+- before: 425 passed(本地 macOS 口径)/ 0 skipped → after: **434 passed**(+9)
+- ruff 0;mypy **0 errors / 38 files**(真闸门 `mypy --no-incremental`)
+- 注:CI ubuntu 口径上批为 416,与本地 425 的差为平台用例数差异(macOS spawn 多 worker 等),不逐项对账
+
+### 🔑 关键决策 / 发现
+- **真 mypy 闸门是 `mypy --no-incremental`(pyproject 配置驱动),不是 `mypy --strict open_mythos/`**
+  ——后者会报 20 个"温和基线"容忍的错(type-arg/no-any-return 等)。我初跑 20 错是
+  **命令用错**,不是回归;闸门声明必须绑定到准确的调用形态(决策 9 的又一实例)
+- **🔴 fork 仓库级 Actions 被禁**:dispatch/PUT 均 422 "Actions has been disabled for
+  this repository",但 `GET actions/permissions` 报 `enabled: true` —— 矛盾态是
+  **GitHub 账号级强制**的签名(滥用检测/计费标记,加密关键词仓库易中招)。
+  后果:PR #27 无 CI、`workflow_dispatch` 也走不通;**本地 canonical 闸门证据
+  (pytest 434/ruff 0/mypy 0/38 @ 钉定栈)为替代证据**。恢复需要用户在
+  Settings→Actions 重开(或联系 Support)—— 非 token 可解
+- **PR 事件投递亦卡壳**(PR #27 建成后 30 分钟无 run,与 Actions 禁用一致);
+  merge 纪律(CI 绿才合)在 Actions 恢复前无法满足 → PR 保持开放,不单方合入
+
+### 🧭 留到下阶段
+- **用户决策**:①GitHub Settings→Actions 重开(或 Support)→ PR #27 走 CI→merge;
+  ②或授权"本地闸门证据替代 CI"合入(口径偏离,需显式授权)
+- **用户执行**:DSW 上跑 runbook step 0-4(分支可直接 clone,不依赖合入);
+  产物回传后我来对账 CLAUDE.md 验收
+
 ## 2026-11-27 · P5.5 长上下文本地部分:平方 mask 分配归零 + 32K 预设治理
 
 **分支:** OpenMythos `perf/p55-long-context-local`(自 fork `main` `0f6396e` 起)· **commits:** `e369fc2` + 本条目 docs 提交 → PR [#26](https://github.com/Goinbit/OpenMythos/pull/26);代码 run [`45911827462`](https://github.com/Goinbit/OpenMythos/actions/runs/45911827462) **5/5 success**,双腿 416 passed
@@ -614,7 +658,7 @@ All work in this project must reference the phase/item below when opening a PR (
 - [README.md:43](file:///Users/macos/Desktop/Claude/OpenMythos/README.md#L43) 删除“安装 `open-mythos[flash]` 启用 FlashAttention 2”的假声明,准确说明 SDPA 可在支持设备上派发融合 kernel;attention 表与部署表同步修正。
 - [tests/test_readme_claims.py:63-105](file:///Users/macos/Desktop/Claude/OpenMythos/tests/test_readme_claims.py#L63-L105) preset 表逐 cell 对 `variants.py`;context/output 使用 1024 进制,`131072` 正确显示为 `128k`。
 - [tests/test_readme_claims.py:110-143](file:///Users/macos/Desktop/Claude/OpenMythos/tests/test_readme_claims.py#L110-L143) 新增 badge 包名、AdamW、数据集、tokenizer、调度、Flash 机制对源;GradScaler 检查改为同时要求“无 scaler”时 README 明示无动态 scaling。
-- [tests/test_instruction_mirror.py:37-41](file:///Users/macos/Desktop/Claude/OpenMythos/tests/test_instruction_mirror.py#L37-L41) 新增 AGENTS/CLAUDE 规范化双向精确比较,历史 `AGENTS.md/CLAUDE.md` 成对名称用占位符保护。
+- [tests/test_instruction_mirror.py:37-41](file:///Users/macos/Desktop/Claude/OpenMythos/tests/test_instruction_mirror.py#L37-L41) 新增 AGENTS/CLAUDE 规范化双向精确比较,历史 `CLAUDE.md/CLAUDE.md` 成对名称用占位符保护。
 
 ### 📊 测试变化
 - before:384 passed / 0 skipped / 3 warnings → after:**391 passed / 0 skipped / 3 warnings**(+7)
@@ -624,7 +668,7 @@ All work in this project must reference the phase/item below when opening a PR (
 ### 🔑 关键决策 / 发现
 - **Flash 声明是机制谎言,不是措辞问题**:代码只有 SDPA,安装 extra 不会启用独立 FlashAttention 2 路径;测试直接扫 attention 源码并禁 README 声称。
 - **preset 表单位必须固定进制**:131072 是 128k,不是 131k;校验器与 README 都按 1024 进制,避免“看起来合理”的假数字。
-- **镜像测试要保护成对文件名**:盲目替换会把历史 `AGENTS.md/CLAUDE.md` 塌成 `CLAUDE.md/CLAUDE.md`;占位符 round-trip 既允许 harness 差异,又要求其余内容逐字一致。
+- **镜像测试要保护成对文件名**:盲目替换会把历史 `CLAUDE.md/CLAUDE.md` 塌成 `CLAUDE.md/CLAUDE.md`;占位符 round-trip 既允许 harness 差异,又要求其余内容逐字一致。
 
 ### 🧭 留到下阶段
 - 补 P0.1/P0.3 指定回归(公共 star import、全零 topk),关闭审计剩余验收缺口。
@@ -1373,7 +1417,7 @@ CI 侧共 **6 条 payload**(PR #8 ×2 + PR #10 ×2 + trunk ×2;其中最早一�
   ②git 追踪真实生产密钥(.env.production / nginx/key.key 私钥 / API key 文档)
   ——推 GitHub(即使私有仓)等于密钥交第三方托管且历史不可清洗。选项
   (原样推/剥离历史/只推头/暂不推)呈报后用户选**暂不推**,本地保留
-- fork 推送:AGENTS.md/CLAUDE.md 日志提交 77069c5 已推 Goinbit/OpenMythos
+- fork 推送:CLAUDE.md/CLAUDE.md 日志提交 77069c5 已推 Goinbit/OpenMythos
 
 ### 📊 测试变化
 - 无代码变更(纯流程操作)
