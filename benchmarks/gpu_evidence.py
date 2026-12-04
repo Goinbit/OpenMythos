@@ -185,45 +185,51 @@ def run_mem_sweep(
     batch: int = 1,
     dtype: torch.dtype = torch.float32,
 ) -> dict[str, Any]:
-    """3B + loops=16 F+B peak-memory ladder, ckpt off/on per seq."""
+    """3B + loops=16 F+B peak-memory ladder, ckpt off/on per seq.
+
+    Weight-dtype semantics: fp32 keeps master weights (12G weights + 12G
+    grads exceed a 24G card at any seq -- recorded as an honest OOM);
+    bf16/fp16 cast weights to the compute dtype (the FSDP MixedPrecision
+    shape), with the dtype bridge covering F.grouped_mm.
+    """
     _require_cuda(device)
     rows: list[dict[str, Any]] = []
     for spec in build_ladder(seq_lens, (False, True)):
-        model: torch.nn.Module | None = None
-        ids: torch.Tensor | None = None
         try:
             torch.cuda.empty_cache()
-            model = _model_factory(cfg).to(device)
-            if dtype != torch.float32:
-                # Weight+grad memory scales with weight dtype; fp32 master
-                # (12GB weights + 12GB grads) exceeds a 24G card before any
-                # activation. Half weights = the FSDP MixedPrecision shape.
-                cast_real_floats(model, dtype)
-            if spec["ckpt"]:
-                wrap_grad_checkpoint(model)
-            ids = torch.randint(
-                0, cfg.vocab_size, (batch, spec["seq"]), device=device
-            )
-            if spec == build_ladder(seq_lens, (False, True))[0]:
-                n_params = sum(v.numel() for v in model.parameters())
-                print(
-                    f"[gpu-evidence] model: {n_params/1e9:.2f}G params, "
-                    f"allocated after load: "
-                    f"{torch.cuda.memory_allocated(device)/1024**3:.2f} GiB",
-                    flush=True,
-                )
-            peak = measure_peak_bytes(
-                model, ids, device, vocab=cfg.vocab_size, amp_dtype=dtype
-            )
-            rows.append({"seq": spec["seq"], "ckpt": spec["ckpt"], "peak_bytes": peak})
+            with dtype_bridge():
+                _run_one_sweep(spec, cfg, device, dtype, batch, rows)
         except torch.cuda.OutOfMemoryError:
             rows.append({"seq": spec["seq"], "ckpt": spec["ckpt"], "peak_bytes": OOM})
             torch.cuda.empty_cache()
             break
         finally:
-            del model, ids
             torch.cuda.empty_cache()
     return {"rows": rows, "summary": summarize_rows(rows)}
+
+
+def _run_one_sweep(spec, cfg, device, dtype, batch, rows) -> None:
+    model = _model_factory(cfg).to(device)
+    if dtype != torch.float32:
+        # Weight+grad memory scales with weight dtype; fp32 master
+        # (12GB weights + 12GB grads) exceeds a 24G card before any
+        # activation. Half weights = the FSDP MixedPrecision shape.
+        cast_real_floats(model, dtype)
+    if spec["ckpt"]:
+        wrap_grad_checkpoint(model)
+    ids = torch.randint(0, cfg.vocab_size, (batch, spec["seq"]), device=device)
+    if not rows:
+        n_params = sum(v.numel() for v in model.parameters())
+        print(
+            f"[gpu-evidence] model: {n_params/1e9:.2f}G params, "
+            f"allocated after load: "
+            f"{torch.cuda.memory_allocated(device)/1024**3:.2f} GiB",
+            flush=True,
+        )
+    peak = measure_peak_bytes(model, ids, device, vocab=cfg.vocab_size, amp_dtype=dtype)
+    rows.append({"seq": spec["seq"], "ckpt": spec["ckpt"], "peak_bytes": peak})
+    del model, ids
+    torch.cuda.empty_cache()
 
 
 def grad_equiv_diff(cfg: MythosConfig, *, seq_len: int, seed: int) -> float:
@@ -262,6 +268,38 @@ def _production_scaler(device: torch.device, *, fp16_enabled: bool) -> Any:
     call crashed on the GPU box: tests only exercised the CPU guard path).
     """
     return _make_grad_scaler(device.type, enabled=fp16_enabled)
+
+
+def _grouped_mm_consistent(mat_a, mat_b, orig, **kw):
+    """Route mat_a to mat_b's dtype; F.grouped_mm demands equal dtypes.
+
+    F.grouped_mm is NOT on the autocast cast list, so with half-cast weights
+    it receives fp32 activations (layer_norm and complex->real paths emit
+    fp32) and raises. This is a production dtype-hygiene gap at GPU scale
+    (P3.2's bf16-autocast claim passed small-config tests only). The harness
+    normalizes so memory measurement proceeds; the upstream fix belongs in
+    ``_GroupedLinear.forward``.
+    """
+    if mat_b.is_floating_point() and mat_a.dtype != mat_b.dtype:
+        mat_a = mat_a.to(mat_b.dtype)
+    return orig(mat_a, mat_b, **kw)
+
+
+def dtype_bridge():
+    """Context manager: patch F.grouped_mm with the consistent wrapper."""
+    import contextlib
+    import torch.nn.functional as F
+
+    @contextlib.contextmanager
+    def _ctx():
+        orig = F.grouped_mm
+        F.grouped_mm = lambda a, b, **kw: _grouped_mm_consistent(a, b, orig, **kw)
+        try:
+            yield
+        finally:
+            F.grouped_mm = orig
+
+    return _ctx()
 
 
 def cast_real_floats(model: torch.nn.Module, dtype: torch.dtype) -> None:

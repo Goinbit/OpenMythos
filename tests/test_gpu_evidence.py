@@ -136,3 +136,28 @@ class TestCastRealFloats:
         assert m.real.dtype == torch.float16
         assert m.cplx.dtype == torch.complex64  # imaginary part survives
         assert m.cplx.imag.abs().sum() == 0  # untouched values intact
+
+
+class TestDtypeBridge:
+    def test_grouped_mm_consistent_casts_mat_a(self):
+        import torch
+        import torch.nn.functional as F
+
+        captured = {}
+
+        def orig(a, b, **kw):
+            captured["a"], captured["b"] = a.dtype, b.dtype
+            return a
+
+        a32 = torch.zeros(2, 2)
+        b16 = torch.zeros(2, 2, dtype=torch.bfloat16)
+        gpu_evidence._grouped_mm_consistent(a32, b16, orig, offs=None)
+        assert captured == {"a": torch.bfloat16, "b": torch.bfloat16}
+
+    def test_dtype_bridge_patches_and_restores(self):
+        import torch.nn.functional as F
+
+        before = F.grouped_mm
+        with gpu_evidence.dtype_bridge():
+            assert F.grouped_mm is not before
+        assert F.grouped_mm is before
