@@ -88,6 +88,14 @@ class TestGateBenchDeviceThreading:
         )
         assert case.fast_ms > 0 and case.max_diff < 1e-4
 
+    def test_bench_attention_amp_path(self):
+        cfg = gate_bench.make_cfg(seq_len=32, n_experts=2)
+        case = gate_bench.bench_attention(
+            cfg, warmup=0, repeat=1, device=torch.device("cpu"),
+            batch=2, amp_dtype=torch.bfloat16,
+        )
+        assert case.fast_ms > 0 and case.max_diff < 1e-3
+
     def test_meta_includes_device_coordinate(self):
         meta = gpu_evidence.payload_meta(device=torch.device("cpu"), preset="mythos_3b")
         assert meta["device"] == "cpu"

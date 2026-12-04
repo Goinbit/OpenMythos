@@ -193,7 +193,13 @@ def bench_attention(
     repeat: int,
     device: Optional[torch.device] = None,
     batch: int = 1,
+    amp_dtype: Optional[torch.dtype] = None,
 ) -> Case:
+    """SDPA vs manual attention. Equivalence is checked in fp32 (the gate's
+    stated regime); timing runs under ``autocast(amp_dtype)`` when given --
+    production compute is bf16/fp16 and CUDA SDPA's fused kernels only engage
+    at those dtypes (fp32 falls back to the math backend, which is why a
+    raw fp32 CUDA ratio reads ~0.9x)."""
     torch.manual_seed(0)
     dev = device or torch.device("cpu")
     attn = GQAttention(cfg).eval().to(dev)
@@ -209,12 +215,20 @@ def bench_attention(
     got = attn(x, freqs, mask=mask)
     max_diff = require_equivalent(ref, got, case="sdpa_attention")
 
-    base_ms = timed_ms(
-        lambda: _manual_attention(attn, x, freqs), warmup=warmup, repeat=repeat
-    )
-    fast_ms = timed_ms(
-        lambda: attn(x, freqs, mask=mask), warmup=warmup, repeat=repeat
-    )
+    use_amp = amp_dtype is not None and amp_dtype != torch.float32
+
+    def _time(fn):
+        if not use_amp:
+            return timed_ms(fn, warmup=warmup, repeat=repeat)
+
+        def wrapped():
+            with torch.amp.autocast(device_type=dev.type, dtype=amp_dtype):
+                fn()
+
+        return timed_ms(wrapped, warmup=warmup, repeat=repeat)
+
+    base_ms = _time(lambda: _manual_attention(attn, x, freqs))
+    fast_ms = _time(lambda: attn(x, freqs, mask=mask))
     return Case("sdpa_attention", base_ms, fast_ms, max_diff)
 
 
@@ -345,6 +359,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="attention bench batch; P3.1 spec point uses 4")
     parser.add_argument("--n-heads", type=int, default=_CFG_DEFAULTS["n_heads"],
                         help="P3.1 spec point uses 16")
+    parser.add_argument("--amp", type=str, default="none",
+                        choices=["none", "float16", "bfloat16"],
+                        help="autocast compute dtype for the attention timing "
+                             "(CUDA fused kernels need fp16/bf16; run_3b uses "
+                             "bf16 on capable GPUs)")
     parser.add_argument("--warmup", type=int, default=1)
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument(
@@ -364,11 +383,14 @@ def main(argv: list[str] | None = None) -> int:
 
     torch.set_num_threads(args.threads)
     device = torch.device(args.device)
+    amp_dtype = {"none": None, "float16": torch.float16, "bfloat16": torch.bfloat16}[
+        args.amp
+    ]
     cfg = make_cfg(seq_len=args.seq_len, n_experts=args.n_experts, n_heads=args.n_heads)
     cases: list[Case] = [
         bench_attention(
             cfg, warmup=args.warmup, repeat=args.repeat, device=device,
-            batch=args.batch,
+            batch=args.batch, amp_dtype=amp_dtype,
         ),
         bench_moe(cfg, warmup=args.warmup, repeat=args.repeat, device=device),
         *bench_model(cfg, warmup=args.warmup, repeat=args.repeat, device=device),
@@ -386,6 +408,7 @@ def main(argv: list[str] | None = None) -> int:
             "n_experts": args.n_experts,
             "n_heads": args.n_heads,
             "batch": args.batch,
+            "amp": args.amp,
             "dim": cfg.dim,
             "warmup": args.warmup,
             "repeat": args.repeat,
