@@ -379,7 +379,7 @@ All work in this project must reference the phase/item below when opening a PR (
   2. **非判定层要不要也钉**(numpy / transformers / datasets / pytest)—— 现按腿漂移(numpy 2.2.6/2.5.5、transformers 5.20.2/5.24.0、datasets 5.2.0、pytest 9.2.0);钉了更严格,代价是每次上游发版需人工改文件。**若要钉,顺带把 `env:` 加一项 + 断言步加一个参数即可,边际成本已比上一轮低很多**(自证机制就是为这个准备的)
 - **后续改动批次的分支形态已定(连续三轮实战)** — 从 fork `main` 起短分支 → fork 内 PR → `--merge` 合入;上游 PR #91 的 head 冻结在 `66c40bb`(实测 `gh api repos/Goinbit/OpenMythos/git/ref/heads/codex/sync-main-with-origin-20260524`),日常提交不再移动它。附带影响:主干领先该 head(**实测于 `f731717`:ahead 138(对 upstream `origin/main`)/ 28(对 PR #91 head)、behind 0**,口径 `gh api repos/Goinbit/OpenMythos/compare/<upstream>...<fork main> --jq '"ahead=\(.ahead_by) behind=\(.behind_by)"'`;增量 = 分支提交数 + 1 个 merge commit,本轮 PR #10 带 7 个提交 → +8,规则第三次兑现)—— behind 0 说明该 head 已被主干完全包含,若将来要让上游看到最新工作,是"把该分支 ff 到主干再推"而不是解冲突(用户决策)
 - **PR #91 合入裁决** — 自 2026-11-01 开放,`state=open / mergeable=MERGEABLE`,最后活动 2026-11-06,上游无回应
-- **Goinmax-clean 镜像推送**(253 refs,密钥已剥离)· **`audit/risk-overlay-zh` 并回**(等回滚实验收束)—— 均延续前轮
+- **项目边界(2026-12-05 起)**:Goinmax / Meritium 事项不再列入本项目清单 —— 移出回执与在办两项移交记录见进度条目同日条目;历史日志条目按 append-only 规则保留,DSW runbook 的「禁止 clone Goinmax」安全约束保留
 
 ### 🔴 GPU 必需(Stage 5 全体)
 - **P5.1 Tensor Parallelism** — `ColumnParallelLinear` / `RowParallelLinear` 抽象 · 2 路 TP 下 3B 模型 loss 与单卡 FSDP 等价
@@ -456,6 +456,30 @@ All work in this project must reference the phase/item below when opening a PR (
 ---
 
 ## 进度条目(倒序,最新在上)
+
+## 2026-12-05 · 项目边界收口:Goinmax / Meritium 事项移出本项目追踪面
+
+**分支:** OpenMythos `docs/scope-goinmax-meritium` · **commits:** scope 收口 + 本条目 → PR [#28](https://github.com/Goinbit/OpenMythos/pull/28)
+**Agents:** 无 · **完成 IDs:** 无 plan ID —— 项目卫生(用户指令:"Goinmax 和 Meritium 相关的移出当前项目")
+**约束执行:** 只动 fork 分支;上游 PR #91 head 未触碰;**零 Goinmax 文件/代码改动**;合入口径沿用 2026-12-05 用户授权的"本地闸门证据替代 CI"(fork 仓库级 Actions 仍被禁)
+
+### ✅ 完成
+- 纠缠面盘点(实测):源码(open_mythos/benchmarks/training/tests/README)对 Goinmax/Meritium **零耦合**;滚动快照仅 1 处活项(「下一轮候选」的 Goinmax-clean 镜像推送 · `audit/risk-overlay-zh` 并回);其余 ~58 处均为执行日志历史
+- Meritium 在本项目**零引用**(AGENTS/CLAUDE/docs 全查);唯一接触点 = DSW 实例的 NAS 挂载 `/mnt/data/`(云侧环境,非项目内容;gpu runbook 只用 `/mnt/workspace`)
+- 移出动作:「下一轮候选 · 需用户决策」的 Goinmax 活项撤出,替换为项目边界声明(此后本清单不列 Goinmax/Meritium 事项)
+- 在办两项移交回执(归 **Goinmax 项目**跟踪,均为待用户一句话):① `Goinmax-clean.git` 镜像推送(253 refs,密钥已剥离)② `audit/risk-overlay-zh` 并回(等回滚实验收束)
+- 保留不动:历史日志条目(append-only 规则)· DSW runbook「禁止 clone Goinmax(历史含生产密钥)」安全约束(护栏,不随事项移出)
+
+### 📊 测试变化
+- before: 443 passed / 0 skipped → after: 443 passed / 0 skipped(纯文档;镜像一致性测试覆盖两文件同步)
+
+### 🔑 关键决策 / 发现
+- **移出的单位是"活的追踪面"(滚动快照+候选清单),不是历史**:执行日志是 append-only 审计记录,重写它反而销毁"发生过什么"的证据
+- **代码早已解耦,纠缠全在日志层** —— 这是多项目共用一份项目日记的结构性结果;Goinmax/Meritium 今后只进各自 ZCode 项目(已有独立 project:Goinmax / Meritium,前者有在办会话「Goinmax量化系统监控」)
+- 安全约束与事项边界是两回事:「禁止 clone Goinmax」保护的是 OpenMythos 的 GPU 工作,属本项目内容,不随事项移出
+
+### 🧭 留到下阶段
+- Goinmax 两项在办(镜像推送 · risk-overlay-zh 并回)由用户在 Goinmax 项目内处置,本项目不再跟踪
 
 ## 2026-12-05 · Stage 3 GPU 终判:P3.1 18.39×、P3.2 25.59×,A10 取证完整
 
