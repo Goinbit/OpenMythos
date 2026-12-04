@@ -457,6 +457,42 @@ All work in this project must reference the phase/item below when opening a PR (
 
 ## 进度条目(倒序,最新在上)
 
+## 2026-12-05 · Stage 3 GPU 终判:P3.1 18.39×、P3.2 25.59×,A10 取证完整
+
+**分支:** OpenMythos `feat/gpu-evidence-pack` · **commits:** `cd3f79a` `55d8c45` + 本条目 → PR [#27](https://github.com/Goinbit/OpenMythos/pull/27)
+**Agents:** 无 · **完成 IDs:** **P3.1 ✅ / P3.2 ✅**(GPU 组件级,规格点实测)
+**约束执行:** 只动 fork 分支;上游 PR #91 未触碰;零 Goinmax。
+
+### ✅ 完成(A10 22.3GiB · torch 2.13.0+cu130 · 规格点 seq2048/bsz4/head16)
+- **P3.1 sdpa_attention:18.39×**(16.76ms→0.91ms,≥1.5× 门槛,余量 12 倍;
+  fp32 等价 max_diff 1.79e-07)。**测点/精度三重教训**:首次 0.84×(seq512/bsz1)
+  是场外点;规格点 fp32 仍 0.90× —— **CUDA SDPA 的融合 kernel 只支持 fp16/bf16,
+  fp32 退回 math backend**(与手写 matmul 同算法+调度开销);`--amp bfloat16`
+  (run_3b 生产算力精度)下融合 kernel 启用,0.91ms。CPU 侧 1.2-2.1× 是 CPU
+  融合 kernel 在 fp32 就工作所致——同一函数在不同 kernel 路径下比率差 20 倍
+- **P3.2 vectorized_moe:25.59×**(82.1ms→3.2ms,≥3× 门槛,余量 8 倍;
+  max_diff 5.96e-8)。GPU 上 Python 双层循环 + `.item()` 同步的真实代价,
+  比 CPU 读数(2.5-3.5×)高一个量级——P3.2 的核心论点被 GPU 独立证实
+- 绝对锚点(规格点):prefill 112ms / backward 310ms / decode 36.7ms/token
+
+### 📊 测试变化
+- 442 → **443 passed**(+1:amp 路径 CPU 冒烟);ruff 0;mypy 0/38
+
+### 🔑 关键决策 / 发现
+- **比率测的不是"函数",是"函数 × kernel 路径"**:同一 SDPA vs 手写对照,
+  fp32 CUDA = 0.90×,bf16 CUDA = 18.39×,CPU fp32 = 1.2-2.1×。性能结论必须
+  绑定(精度,设备,形状)三坐标——决策 20 的"坐标进判据"再添一维:**精度**
+- **测点必须对齐验收文本**:门槛写 seq2048/bsz4/head16,runbook 写 512/bsz1
+  就是场外数据;harness 补 `--batch/--n-heads` 旋钮让规格点可测
+- **A10 取证收官**:P0.2 ✅ · P3.1 ✅ · P3.2 ✅ · P5.5 ❌(frontier 256,32K
+  等 AMD)· P5.3 ❌(权重主导区 ratio 0.999,激活主导区等 AMD)
+- Stage 3 整机出口("3B 前向 ≥1.8×/显存 ≤60%" vs pre-optimization baseline)仍缺
+  整机孪生 —— 组件级证据已足,整机级诚实记"baseline 缺失"
+
+### 🧭 留到下阶段
+- AMD 192G:P5.3 激活主导区间 / P5.5 32K / 3B 全参训练(启动问题待解)
+- 悬置:GitHub Actions 二选一;`_GroupedLinear` dtype 对齐小 PR
+
 ## 2026-12-05 · A10 GPU 首轮取证:P0.2 关闭、P5.5 量化不可能、P5.3 首测 FAIL;harness 四轮真机迭代
 
 **分支:** OpenMythos `feat/gpu-evidence-pack` · **commits:** `323c18e` `92d99f7` `44a7b41` `0c1348b` `be575ff` + 本条目 → PR [#27](https://github.com/Goinbit/OpenMythos/pull/27)
