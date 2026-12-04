@@ -457,6 +457,43 @@ All work in this project must reference the phase/item below when opening a PR (
 
 ## 进度条目(倒序,最新在上)
 
+## 2026-12-05 · A10 GPU 首轮取证:P0.2 关闭、P5.5 量化不可能、P5.3 首测 FAIL;harness 四轮真机迭代
+
+**分支:** OpenMythos `feat/gpu-evidence-pack` · **commits:** `323c18e` `92d99f7` `44a7b41` `0c1348b` `be575ff` + 本条目 → PR [#27](https://github.com/Goinbit/OpenMythos/pull/27)
+**Agents:** 无 · **完成 IDs:** **P0.2 关闭**(fp16 GradScaler CUDA 机制实测)· P5.5/P5.3 A10 部分
+**约束执行:** 只动 fork 分支;上游 PR #91 head 未触碰;零 Goinmax。**注:fork 仓库级 Actions 仍被禁,PR 无 CI;本地闸门(441 passed / ruff 0 / mypy 0/38)为替代证据。**
+
+### ✅ 完成(真机读数,DSW A10 22.3GiB · torch 2.13.0+cu130)
+- **P0.2 关闭**:`scaler ok: scale 65536→32768 after overflow, bad step skipped`
+  ——生产 `_make_grad_scaler` + autocast + master 权重全链 CUDA 机制实测,溢出恢复成立
+- **P5.5 A10 量化判定:不可能** —— 3B bf16(3.04G 参数/5.67GiB 权重)F+B frontier=256,
+  512 即 OOM(救活 rung `512 ckpt=True` 实测亦 OOM);**32K 只能等 AMD 192G**
+- **P5.3 A10 首测 FAIL(按验收文本)**:seq=256 ckpt/full **ratio 0.999**(仅省 11MB/16.7GiB);
+  seq=256 时权重+梯度 11.3GiB 主导,RecurrentBlock 激活占比极小;救活案例(ckpt=True
+  在 ckpt=False OOM 处)512/1024 全部 OOM——**A10 上该门槛不可测量**;激活主导区间
+  的测量留给 AMD(诚实边界:ckpt 覆盖仅 RecurrentBlock,prelude/coda 不在内)
+
+### 📊 测试变化
+- 425 → **441 passed**(+16:gpu_evidence 14 + scaler 契约 2);ruff 0;mypy 0/38
+
+### 🔑 关键决策 / 发现(四轮真机迭代 = 小配置测试盲区清单)
+1. **`_make_grad_scaler(device_type, *, enabled)` 签名**:CPU guard 路径测不到工厂调用,
+   裸位置参数在真机才炸 → 契约测试(mock 捕获 + 真工厂调用)钉死
+2. **复数转实**:整模 `.to(dtype)` 丢 LTI 复数虚部 → 改 master 权重 + autocast(生产语义);
+   mem-sweep 侧 `cast_real_floats` 只转实浮点
+3. **fp32 master 显存模型错误**:12G 权重 + 12G 梯度 = 24G > 22.3GiB,首格 OOM 即证;
+   半精度权重= FSDP MixedPrecision 形态
+4. **F.grouped_mm dtype 混合(生产缺口)**:bf16 权重 × fp32 激活(layer_norm/复数转实
+   吐 fp32)直接崩——**P3.2 的"bf16 autocast backward"是小配置口径**;harness 加
+   dtype 桥过渡,**正解 `_GroupedLinear.forward` 内部对齐 = 待办小 PR**
+5. **ladder 逻辑缺陷**:OOM 就 break 会藏掉 P5.3 的救活 rung(ckpt=True 在 ckpt=False
+   OOM 处)——改为连续两级双 OOM 才停;救活案例测到了,答案是"没有救活"
+
+### 🧭 留到下阶段
+- **Stage 3 GPU 基准未跑**(gate_bench --device cuda,runbook step 2)——A10 上现在就可跑
+- AMD 192G:启动问题未解(此前"启动不起来");起来后跑 3B 全参/32K/P5.3 激活主导区间
+- 悬置:GitHub Actions 二选一(用户);`_GroupedLinear` dtype 对齐小 PR
+
 ## 2026-12-05 · DSW-GPU 证据包:gpu_evidence + gate_bench --device + runbook;发现仓库级 Actions 被禁
 
 **分支:** OpenMythos `feat/gpu-evidence-pack`(自 fork `main` `1389784` 起)· **commits:** `4ded504` + 本条目 docs 提交 → PR [#27](https://github.com/Goinbit/OpenMythos/pull/27)
