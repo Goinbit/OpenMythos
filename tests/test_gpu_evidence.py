@@ -1,0 +1,94 @@
+"""Tests for the DSW-GPU evidence harness (benchmarks/gpu_evidence.py).
+
+The harness collects the GPU-gated evidence that CPU advisory benchmarks
+cannot answer (P0.2 scaler CUDA mechanics, P5.3 activation-checkpointing
+peak-memory ratio, P5.5 32K feasibility). CUDA-only measurement paths are
+exercised on the GPU box via the runbook; CI here covers the pure logic,
+the grad-checkpoint plumbing, and the coordinate discipline (decision 20).
+"""
+
+from __future__ import annotations
+
+import pytest
+import torch
+
+from benchmarks import gate_bench, gpu_evidence
+
+
+class TestCoords:
+    def test_coords_shape_cpu_only(self):
+        c = gpu_evidence.coords()
+        assert {"torch", "python", "platform", "cpu", "cuda", "gpu_name"} <= set(c)
+        if not torch.cuda.is_available():
+            assert c["cuda"] is None and c["gpu_name"] is None
+
+
+class TestLadder:
+    def test_build_ladder_orders_seq_then_ckpt(self):
+        rows = gpu_evidence.build_ladder([256, 512], ckpt_flags=(False, True))
+        assert [(r["seq"], r["ckpt"]) for r in rows] == [
+            (256, False), (256, True), (512, False), (512, True),
+        ]
+
+    def test_summarize_ratio_and_frontier(self):
+        rows = [
+            {"seq": 256, "ckpt": False, "peak_bytes": 1000},
+            {"seq": 256, "ckpt": True, "peak_bytes": 400},
+            {"seq": 512, "ckpt": False, "peak_bytes": "OOM"},
+            {"seq": 512, "ckpt": True, "peak_bytes": 800},
+            {"seq": 1024, "ckpt": False, "peak_bytes": "OOM"},
+            {"seq": 1024, "ckpt": True, "peak_bytes": "OOM"},
+        ]
+        s = gpu_evidence.summarize_rows(rows)
+        assert s["p53_ratio_by_seq"] == {256: 0.4}
+        assert s["p53_ref_seq"] == 256  # largest seq where both variants fit
+        assert s["p53_ratio_at_ref"] == 0.4
+        assert s["p53_pass"] is True  # ratio <= 0.5
+        assert s["p55_frontier_ckpt_on"] == 512
+
+    def test_summarize_p53_fail_when_reduction_too_small(self):
+        rows = [
+            {"seq": 256, "ckpt": False, "peak_bytes": 1000},
+            {"seq": 256, "ckpt": True, "peak_bytes": 700},
+        ]
+        s = gpu_evidence.summarize_rows(rows)
+        assert s["p53_pass"] is False
+
+
+class TestGradCheckpointPlumbing:
+    def test_wrap_grad_checkpoint_replaces_and_restores_flag(self):
+        from training import trainer as trainer_mod
+
+        cfg = gate_bench.make_cfg(seq_len=8, n_experts=2)
+        model = gate_bench.OpenMythos(cfg)
+        before = trainer_mod.USE_GRAD_CHECKPOINT
+        n = gpu_evidence.wrap_grad_checkpoint(model)
+        assert n >= 1  # RecurrentBlock forwards replaced
+        assert trainer_mod.USE_GRAD_CHECKPOINT is before  # flag restored
+
+    def test_grad_equiv_ckpt_on_vs_off(self):
+        cfg = gate_bench.make_cfg(seq_len=8, n_experts=2)
+        diff = gpu_evidence.grad_equiv_diff(cfg, seq_len=8, seed=0)
+        assert diff < 1e-5  # recomputation must not change gradients
+
+
+class TestScalerGuard:
+    def test_scaler_smoke_requires_cuda(self):
+        if torch.cuda.is_available():
+            pytest.skip("CUDA present: mechanics run on the GPU box")
+        with pytest.raises(RuntimeError, match="CUDA"):
+            gpu_evidence.scaler_smoke(torch.device("cpu"))
+
+
+class TestGateBenchDeviceThreading:
+    def test_bench_attention_accepts_cpu_device(self):
+        cfg = gate_bench.make_cfg(seq_len=32, n_experts=2)
+        case = gate_bench.bench_attention(
+            cfg, warmup=0, repeat=1, device=torch.device("cpu")
+        )
+        assert case.fast_ms > 0 and case.max_diff < 1e-4
+
+    def test_meta_includes_device_coordinate(self):
+        meta = gpu_evidence.payload_meta(device=torch.device("cpu"), preset="mythos_3b")
+        assert meta["device"] == "cpu"
+        assert meta["preset"] == "mythos_3b"
