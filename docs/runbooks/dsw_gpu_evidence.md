@@ -112,6 +112,42 @@ tar czf /mnt/workspace/evidence/evidence_$(date +%Y%m%d).tgz -C /mnt/workspace/e
 | Stage 3 3B 前向 ≥1.8× / 显存 ≤60% | 2+3 | 组件 ratio + 绝对锚点;整机 baseline 缺失 → 如实记"组件级证据" |
 | 版本矩阵扩展 | 1 | 434 tests @ torch 2.13.0+cu13 |
 
+## 2.5 AMD 实例(192G 显存 · ROCm 7.2.3 · torch 2.12.0 · 100h 配额)——主力训练箱
+
+第二台免费实例:**23核 / 200GB RAM / 显存 192G / AMD-GPU**(MI300X 级)。它改变边界:
+
+| A10 24G 不解锁 | **AMD 192G 解锁** |
+|---|---|
+| 3B 全参 AdamW(36GB)溢出 | ✅ 轻松放下(fp32 master 全套 48GB 也有余量) |
+| P5.5 32K 可训练(只能 F+B 探底) | ✅ **真实全训可测**(seq 32K / batch 1 / grad ckpt) |
+| — | ✅ Q3b BitNet 3B QAT 兑现点(Stretch) |
+
+**AMD 上的实验顺序**(同样的 clone/依赖;ROCm 的 torch.cuda API 由 HIP 转译,证据包直接可用):
+
+```bash
+# A0 · 环境 + 全量测试(第三个硬件坐标)
+python benchmarks/gpu_evidence.py env | tee /mnt/workspace/amd_env.json
+python -m pytest -q 2>&1 | tee /mnt/workspace/amd_pytest.log
+
+# A1 · 3B 显存阶梯(现在有意义了:更大 ladder)
+tmux new -s amd
+python benchmarks/gpu_evidence.py mem-sweep --dtype bfloat16 --ladder 256,1024,4096,8192,16384,32768   --json /mnt/workspace/amd_mem_sweep.json | tee /mnt/workspace/amd_mem_sweep.log
+
+# A2 · 3B 全参生产路径训练 smoke(NEW:P0.2 生产级 GPU 证据)
+#     run_3b 无步数参数;tmux 里跑,看到 step>=100 (日志每 10 步) 即可 Ctrl-C,
+#     step 1000 会落 checkpoint
+pip install -q loguru datasets transformers
+python training/run_3b.py 2>&1 | tee /mnt/workspace/amd_run3b_smoke.log
+
+# A3 · P5.5 32K 验收(§AGENTS.md:seq_len=32K 下单卡可训练)
+sed -i 's/SEQ_LEN, MB, TARGET_TOKENS, WARMUP, LR, WD = 42, 2048/SEQ_LEN, MB, TARGET_TOKENS, WARMUP, LR, WD = 42, 32768/' training/run_3b.py
+python training/run_3b.py 2>&1 | tee /mnt/workspace/amd_32k.log
+# 验收:能持续完成 step、loss 有限、无 OOM;"可训练"即达成;跑 ~20 步即可停
+```
+
+**分工:A10 保留 CUDA 专属项**(P0.2 的 CUDA 字面口径 + CUDA kernel ratio,ROCm≠CUDA
+kernel 证据),AMD 跑容量/训练类。**决策 20 第三个硬件坐标**:arm64 / x86-A10 / x86-ROCm。
+
 ## 3. 诚实边界(预先声明)
 
 1. **TP(P5.1)/EP(P5.2)/多卡 NCCL 仍不解锁** —— 免费档单卡,多卡验收需另找硬件
