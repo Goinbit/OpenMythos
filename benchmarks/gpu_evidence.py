@@ -190,7 +190,8 @@ def run_mem_sweep(
     Weight-dtype semantics: fp32 keeps master weights (12G weights + 12G
     grads exceed a 24G card at any seq -- recorded as an honest OOM);
     bf16/fp16 cast weights to the compute dtype (the FSDP MixedPrecision
-    shape), with the dtype bridge covering F.grouped_mm.
+    shape). Grouped-GEMM dtype alignment is production behaviour
+    (``_GroupedLinear``), not something this harness patches.
     """
     _require_cuda(device)
     rows: list[dict[str, Any]] = []
@@ -201,8 +202,7 @@ def run_mem_sweep(
             spec = {"seq": seq, "ckpt": ckpt}
             try:
                 torch.cuda.empty_cache()
-                with dtype_bridge():
-                    _run_one_sweep(spec, cfg, device, dtype, batch, rows)
+                _run_one_sweep(spec, cfg, device, dtype, batch, rows)
                 level_all_oom = False
             except torch.cuda.OutOfMemoryError:
                 rows.append({"seq": seq, "ckpt": ckpt, "peak_bytes": OOM})
@@ -281,38 +281,6 @@ def _production_scaler(device: torch.device, *, fp16_enabled: bool) -> Any:
     call crashed on the GPU box: tests only exercised the CPU guard path).
     """
     return _make_grad_scaler(device.type, enabled=fp16_enabled)
-
-
-def _grouped_mm_consistent(mat_a, mat_b, orig, **kw):
-    """Route mat_a to mat_b's dtype; F.grouped_mm demands equal dtypes.
-
-    F.grouped_mm is NOT on the autocast cast list, so with half-cast weights
-    it receives fp32 activations (layer_norm and complex->real paths emit
-    fp32) and raises. This is a production dtype-hygiene gap at GPU scale
-    (P3.2's bf16-autocast claim passed small-config tests only). The harness
-    normalizes so memory measurement proceeds; the upstream fix belongs in
-    ``_GroupedLinear.forward``.
-    """
-    if mat_b.is_floating_point() and mat_a.dtype != mat_b.dtype:
-        mat_a = mat_a.to(mat_b.dtype)
-    return orig(mat_a, mat_b, **kw)
-
-
-def dtype_bridge():
-    """Context manager: patch F.grouped_mm with the consistent wrapper."""
-    import contextlib
-    import torch.nn.functional as F
-
-    @contextlib.contextmanager
-    def _ctx():
-        orig = F.grouped_mm
-        F.grouped_mm = lambda a, b, **kw: _grouped_mm_consistent(a, b, orig, **kw)
-        try:
-            yield
-        finally:
-            F.grouped_mm = orig
-
-    return _ctx()
 
 
 def cast_real_floats(model: torch.nn.Module, dtype: torch.dtype) -> None:

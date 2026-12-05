@@ -1560,6 +1560,69 @@ class TestMoEVectorized:
         assert torch.isfinite(x.grad).all()
         assert torch.isfinite(moe.routed_experts.gate_weight.grad).all()
 
+    def test_regression_p32_grouped_mm_dtype_mismatch(self):
+        """GPU-box crash (A10 mem-sweep): bf16 expert weights x fp32
+        activations raised 'expected m1 and m2 to have the same dtype'
+        inside F.grouped_mm. Activations are fp32 whenever layer_norm or
+        the complex->real LTI path feeds the experts."""
+        torch.manual_seed(0)
+        cfg = gqa_cfg(n_experts=4, n_experts_per_tok=2, expert_dim=16)
+        moe = MoEFFN(cfg).train()
+        moe.routed_experts.to(torch.bfloat16)
+        x = torch.randn(2, 5, cfg.dim, requires_grad=True)
+        out = moe(x)
+        assert out.dtype == torch.float32 and torch.isfinite(out).all()
+        out.square().mean().backward()
+        assert x.grad.dtype == torch.float32 and torch.isfinite(x.grad).all()
+        weight = moe.routed_experts.gate_weight
+        assert weight.grad.dtype == torch.bfloat16
+        assert torch.isfinite(weight.grad).all()
+
+    def test_grouped_linear_mixed_dtype_matches_fp32_reference(self):
+        from open_mythos.primitives.expert import _GroupedLinear
+
+        torch.manual_seed(0)
+        x32 = torch.randn(6, 12, requires_grad=True)
+        w16 = torch.randn(3, 8, 12, dtype=torch.bfloat16, requires_grad=True)
+        offsets = torch.tensor([2, 4, 6], dtype=torch.int32)
+        out = _GroupedLinear.apply(x32, w16, offsets)
+        assert out.dtype == torch.bfloat16
+        ref_x = x32.detach().float().clone().requires_grad_()
+        ref_w = w16.detach().float().clone().requires_grad_()
+        ref = F.grouped_mm(ref_x, ref_w.transpose(-2, -1), offs=offsets)
+        out.float().square().sum().backward()
+        ref.square().sum().backward()
+        # bf16 carry: same arithmetic, ~1% rounding
+        torch.testing.assert_close(out.float(), ref, atol=0.1, rtol=5e-2)
+        assert x32.grad.dtype == torch.float32 and w16.grad.dtype == torch.bfloat16
+        torch.testing.assert_close(x32.grad, ref_x.grad, atol=0.1, rtol=5e-2)
+        torch.testing.assert_close(w16.grad.float(), ref_w.grad, atol=0.1, rtol=5e-2)
+
+    def test_grouped_moe_autocast_computes_experts_in_autocast_dtype(self, monkeypatch):
+        """F.grouped_mm is not on the autocast cast list: without the
+        explicit alignment, fp32 master weights under bf16 autocast silently
+        run the routed experts in fp32 (forward AND backward)."""
+        torch.manual_seed(0)
+        cfg = gqa_cfg(n_experts=4, n_experts_per_tok=2, expert_dim=16)
+        moe = MoEFFN(cfg).train()
+        x = torch.randn(2, 5, cfg.dim)
+        seen: list[tuple[torch.dtype, torch.dtype]] = []
+        orig = F.grouped_mm
+
+        def spy(a, b, **kw):
+            seen.append((a.dtype, b.dtype))
+            return orig(a, b, **kw)
+
+        monkeypatch.setattr(F, "grouped_mm", spy)
+        with torch.amp.autocast(device_type="cpu", dtype=torch.bfloat16):
+            moe(x).float().square().mean().backward()
+        assert seen and {d for pair in seen for d in pair} == {torch.bfloat16}, seen
+        assert moe.routed_experts.gate_weight.grad.dtype == torch.float32
+
+        seen.clear()
+        moe(x).square().mean().backward()
+        assert seen and {d for pair in seen for d in pair} == {torch.float32}, seen
+
     def test_production_dispatch_has_no_expert_loop_or_host_sync(self):
         source = inspect.getsource(MoEFFN.forward)
         assert "for eid in range" not in source

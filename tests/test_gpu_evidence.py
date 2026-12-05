@@ -146,28 +146,50 @@ class TestCastRealFloats:
         assert m.cplx.imag.abs().sum() == 0  # untouched values intact
 
 
-class TestDtypeBridge:
-    def test_grouped_mm_consistent_casts_mat_a(self):
-        import torch
+class TestHalfCastModelWithoutPatch:
+    """The A10 mem-sweep crash must stay fixed in production, not in a harness
+    patch. The former ``dtype_bridge`` monkeypatch on ``F.grouped_mm`` was
+    removed with the ``_GroupedLinear`` fix; this pins the unpatched path.
 
-        captured = {}
+    Source of the fp32 activations on CUDA: autocast's fp32 cast policy covers
+    ``pow``/``rsqrt``, so the hand-written RMSNorm's rms term runs in fp32 and
+    promotes its output (bf16 x fp32 -> fp32). CPU autocast does not apply
+    that policy (verified: pow/rsqrt stay bf16), which is why tiny CPU tests
+    never reproduced the crash -- the shim below emulates the CUDA condition.
+    """
 
-        def orig(a, b, **kw):
-            captured["a"], captured["b"] = a.dtype, b.dtype
-            return a
+    def test_bf16_cast_model_autocast_fwd_bwd_runs_unpatched(self, monkeypatch):
+        from open_mythos.primitives.norm import RMSNorm
 
-        a32 = torch.zeros(2, 2)
-        b16 = torch.zeros(2, 2, dtype=torch.bfloat16)
-        gpu_evidence._grouped_mm_consistent(a32, b16, orig, offs=None)
-        assert captured == {"a": torch.bfloat16, "b": torch.bfloat16}
+        def cuda_policy_forward(self, x):
+            rms = x.float().pow(2).mean(-1, keepdim=True).add(self.eps).rsqrt()
+            return x * rms * self.weight  # bf16 x fp32 promotes to fp32
 
-    def test_dtype_bridge_patches_and_restores(self):
-        import torch.nn.functional as F
+        monkeypatch.setattr(RMSNorm, "forward", cuda_policy_forward)
 
-        before = F.grouped_mm
-        with gpu_evidence.dtype_bridge():
-            assert F.grouped_mm is not before
-        assert F.grouped_mm is before
+        seq_len = 8
+        cfg = gate_bench.make_cfg(seq_len=seq_len, n_experts=2)
+        model = gate_bench.OpenMythos(cfg)
+        gpu_evidence.cast_real_floats(model, torch.bfloat16)
+        ids = torch.randint(0, cfg.vocab_size, (1, seq_len))
+        model.train()
+        with torch.amp.autocast(device_type="cpu", dtype=torch.bfloat16):
+            logits = model(ids)
+        loss = torch.nn.functional.cross_entropy(
+            logits.float()[:, :-1].reshape(-1, cfg.vocab_size),
+            ids[:, 1:].reshape(-1),
+        )
+        loss.backward()
+        grads = [p.grad for p in model.parameters() if p.grad is not None]
+        assert grads and all(torch.isfinite(g).all() for g in grads)
+        # every grad carries its parameter's dtype (autograd rejects mismatches)
+        assert all(p.grad.dtype == p.dtype for p in model.parameters() if p.grad is not None)
+
+    def test_grouped_mm_is_not_monkeypatched(self):
+        import inspect
+
+        assert not hasattr(gpu_evidence, "dtype_bridge")
+        assert "F.grouped_mm =" not in inspect.getsource(gpu_evidence)
 
 
 class TestSweepContinuesPastOOM:

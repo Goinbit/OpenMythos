@@ -248,7 +248,7 @@ All work in this project must reference the phase/item below when opening a PR (
 |---|---|---|
 | Stage 0 紧急修复 | ✅ 完成 | P0.1-P0.5 全部;公共 star import、NaN/Inf loss/梯度、fp16 全零 topk、fp16 动态 loss scaling 均有生产回归 |
 | Stage 1 契约硬化 | 🟡 部分完成 | P1.2 已冻结 halted hidden/KV 并归一剩余权重;采用保守门控,未减少 dense Transformer flops |
-| Stage 2 回归测试补齐 | 🟡 数量达标、强度不均 | 现测 **416 passed**;生产 checkpoint/optimizer/scaler roundtrip、多 worker seed、MoE 前向/逐参数梯度等价已有证据 |
+| Stage 2 回归测试补齐 | 🟡 数量达标、强度不均 | 现测 **446 passed**;生产 checkpoint/optimizer/scaler roundtrip、多 worker seed、MoE 前向/逐参数梯度等价已有证据 |
 | Stage 3 性能融合 | 🔴 验收未闭环 | P3.2/P3.3/P3.5/P3.7 实现与本地证据已落地;P3.7 本机 7.167×、CI 5.818×。P3.5 CPU 计时仅 ~1.0×,−15% 与 GPU/规定形状/显存/3B 仍未验 |
 | Stage 4 架构重构 | 🟡 主体完成、契约未闭环 | `generate.py` 与 `moe/` 包蓝图已收口,公共导入/state_dict 不变;held-out/all-rank eval 与主路径 balance loss 已修。训练前后 bit-exact 与真实 NCCL/FSDP 仍待验证 |
 | Stage 5 大规模训练 | 🟡 本地部分完成 | P5.5 平方 mask 移除与 32K 预设治理已落地;P5.1-P5.4 与 32K 单卡训练仍待 GPU |
@@ -264,7 +264,7 @@ All work in this project must reference the phase/item below when opening a PR (
 | 项 | 状态 |
 |---|---|
 | **闸门环境(2026-11-24 定锚)** | ✅ `.venv-arm64` = arm64 python + torch 2.12.0 + numpy 2.4.6 + pyarrow 24.0.0 + datasets 4.8.5 + transformers 5.10.2 + **mypy 2.4.1** + **ruff 0.15.8** + pytest 9.0.3 —— 三闸门唯一同时可跑且全绿的环境,也是 CI 依赖解析的对标口径。**CI 已把判定口径那三层钉到本环境**:`torch==2.12.0`(test 双腿 + typecheck + benchmark)+ `mypy==2.4.1` + `ruff==0.15.8`,且**三处 pin 只定义在 workflow 级 `env:` 单一源里,install 引用变量**;numpy/transformers/datasets/pytest 仍由 pip 解析(见 CI 行)。`.venv` 为 x86/Rosetta + torch 2.2.2 的历史回退环境(无 ruff/pytest-cov,不用于闸门) |
-| pytest 守护 | ✅ **416 passed / 0 skipped**(PR #26 口径)· 警告计数 **3**:2 条 LoRA 外推 + README Usage 块正常触发的 P1.3 warning,**不是回归** |
+| pytest 守护 | ✅ **446 passed / 0 skipped**(PR #29 口径)· 警告计数 **3**:2 条 LoRA 外推 + README Usage 块正常触发的 P1.3 warning,**不是回归** |
 | 文档契约(tests/test_readme_claims.py) | ✅ **README 16 项契约 + 镜像一致性**:覆盖相对链接、preset 双向与表格逐 cell、Usage 真执行、训练入口/并行/精度、warmup/token/subset、badge 包名、AdamW、数据集、tokenizer、调度;删除未实现的 FlashAttention 2 声明, GradScaler 声明与实现双向断言。AGENTS/CLAUDE 规范化镜像由 `tests/test_instruction_mirror.py` 精确断言 |
 | 覆盖率基线(pytest-cov) | ✅ **97%**(open_mythos,**1144** stmts / 38 miss,2026-11-27 实测;`model.py`/`moe/ffn.py`/`moe/router.py` 100%)—— 超阶段 2 ≥70% 门槛,但行覆盖率不等于危险分支覆盖 |
 | GitHub Actions CI | ✅ **常态化硬闸 + advisory benchmark**:workflow 级 `env:` 单一源钉定 `torch==2.12.0` / `mypy==2.4.1` / `ruff==0.15.8`,每个 job 在判定/计时前跑 `Assert gate stack`;主干 push 连续 **25 条全绿**(实测于 `0f6396e`),trunk run [`45885866871`](https://github.com/Goinbit/OpenMythos/actions/runs/45885866871) 5/5、双腿 409 passed。PR #26 run [`45911827462`](https://github.com/Goinbit/OpenMythos/actions/runs/45911827462) 5/5、双腿 416 passed。PR #1 之前历史提交仍无 check-run |
@@ -281,6 +281,7 @@ All work in this project must reference the phase/item below when opening a PR (
 ## 最近一轮重点(2026-11-27 · P5.5 长上下文本地部分;此前 fp16 GradScaler 与 P4.1 见日志)
 
 ### 当前批次
+- `_GroupedLinear` dtype 对齐(悬置小 PR 收口):`fix/grouped-linear-dtype` → PR #29 —— A10 崩溃根因(CUDA autocast fp32 策略 × 手写 RMSNorm → fp32 激活进 grouped_mm)修复;`dtype_bridge` 从 harness 移除;回归 ×4 红/绿承重。**bf16 autocast 训练的 routed experts 由静默 fp32 变为真 bf16(数值影响 <0.1% 量级,fp32 零变化)**
 - ACT:`2b4c66f` `[P1.2]` → PR [#12](https://github.com/Goinbit/OpenMythos/pull/12),已合入 `ead165f`;PR run `45855556139` / `45856424375` 与 trunk run `45856664827` 均 5/5,trunk 双腿 354 passed。
 - 训练安全:`66b0d76` `[P0.2]` → PR [#13](https://github.com/Goinbit/OpenMythos/pull/13),已合入 `4d7228e`;PR run `45857848604` / `45858278340` 与 trunk run `45858560516` 均 5/5,trunk 双腿 359 passed。
 - held-out/eval:`420db8a` `[P4.5]` → PR [#14](https://github.com/Goinbit/OpenMythos/pull/14),已合入 `57c2aa3`;PR run `45859922584` / `45860376776` 与 trunk run `45860647756` 均 5/5,trunk 双腿 364 passed。
@@ -456,6 +457,33 @@ All work in this project must reference the phase/item below when opening a PR (
 ---
 
 ## 进度条目(倒序,最新在上)
+
+## 2026-12-05 · P3.2 生产缺口收口:`_GroupedLinear` dtype 对齐(含 A10 崩溃根因实证)
+
+**分支:** OpenMythos `fix/grouped-linear-dtype`(自 fork `main` `c70d279` 起)· **commits:** 修复 + 测试 + harness 清理 + 本条目 → PR [#29](https://github.com/Goinbit/OpenMythos/pull/29)
+**Agents:** 无 · **完成 IDs:** 无 plan ID —— A10 取证遗留悬置项(「`_GroupedLinear` dtype 对齐小 PR」)收口
+**约束执行:** 只动 fork 短分支与 fork 内 PR;上游 PR #91 head 未触碰;零 Goinmax。
+
+### ✅ 完成
+- `open_mythos/primitives/expert.py:50-72` 新增 `_compute_dtype`:compute dtype = 活跃 autocast dtype(镜像 nn.Linear 语义),否则权重 dtype —— 同时修掉崩溃(bf16 权重 × fp32 激活)与静默不一致(fp32 master + bf16 autocast 下专家偷偷跑 fp32)
+- `open_mythos/primitives/expert.py:74-115` `_GroupedLinear` 前后向显式对齐 + **梯度按各自操作数 dtype 回传**(autograd 拒收错配)
+- `open_mythos/primitives/expert.py:178` `GroupedExperts` 累加改 `weighted.to(out.dtype)` —— 修复暴露的第二个隐患(CPU autocast 下 softmax 吐 bf16,`index_add_` 进 fp32 缓冲崩)
+- **根因实证(本批最有价值的发现)**:A10 的 fp32 激活来源 = **CUDA autocast 的 fp32 cast policy 覆盖 `pow`/`rsqrt`,手写 RMSNorm 用它们算 rms → norm 输出被 promote 成 fp32**。CPU autocast 策略表不含二者(实测 pow/rsqrt 保持 bf16),所以本机微型配置从未复现 —— 模型级回归用 shim 模拟 CUDA 策略后,旧代码下抛出与 A10 逐字相同的 `float != c10::BFloat16`
+- harness `dtype_bridge`(全局 monkeypatch `F.grouped_mm`)随生产修复移除;`run_mem_sweep` 不再打补丁,mem-sweep 语义不变(桥与新逻辑在 sweep 场景下等价)
+- 回归 ×4(全部旧代码红/新代码绿):`test_regression_p32_grouped_mm_dtype_mismatch`(MoE 级崩溃形状)· `test_grouped_linear_mixed_dtype_matches_fp32_reference`(数值≈fp32 参照,前向+梯度)· `test_grouped_moe_autocast_computes_experts_in_autocast_dtype`(autocast 语义,spy 记录前后向 operand dtype)· `test_bf16_cast_model_autocast_fwd_bwd_runs_unpatched`(模型级,精确复现 A10 报错)
+
+### 📊 测试变化
+- before: 443 passed / 0 skipped → after: **446 passed / 0 skipped**(net +3:main +3,gpu_evidence −2 bridge +2 无桥)
+- ruff 0;mypy **0 errors / 38 files**;覆盖率随新增语句小幅变动
+
+### 🔑 关键决策 / 发现
+- **`grouped_mm` 不在 autocast cast 表上,静默行为比崩溃更危险**:旧代码下 `test_grouped_moe_bf16_autocast_backward` 名义测 bf16 autocast,实际专家跑 fp32 —— 测试名与被测行为脱节比测试红更难发现(决策 15 的又一实例:绿色本身要被解读)
+- **CPU 复现不了 CUDA 崩溃时,先找 autocast 策略表差异,而不是放弃复现**:pow/rsqrt 的 fp32 policy 就是分叉点;shim 模拟策略 + 逐字相同的报错 = 复现闭环。"模型级烟雾测试"在承重检验下当场暴露(旧代码也绿 → 降级重写)
+- **数值影响(诚实边界)**:bf16 autocast 训练的 routed experts 从静默 fp32 变为真 bf16 —— 与 nn.Linear 同语义、bf16 tensor core 生效,但 loss 曲线相对旧的隐式 fp32 会有 <0.1% 量级差异;fp32 训练零变化。A10 MoE 25.59× 是 fp32 对 fp32(`bench_moe` 不走 autocast),读数不受影响;**下次 GPU 复测 bf16 autocast 下 MoE ratio**(预期更好:fp32 grouped GEMM → bf16)
+
+### 🧭 留到下阶段
+- ② Stage 3 整机孪生 harness(prefill 孪生 ratio + 峰值显存比);GPU 上复测 bf16 autocast MoE ratio
+- 悬置不变:AMD 192G 启动(需用户贴报错)/ GitHub Actions 二选一
 
 ## 2026-12-05 · 项目边界收口:Goinmax / Meritium 事项移出本项目追踪面
 

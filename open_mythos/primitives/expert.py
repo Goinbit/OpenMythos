@@ -47,11 +47,28 @@ class Expert(nn.Module):
         return self.down(F.silu(self.gate(x)) * self.up(x))
 
 
+def _compute_dtype(x: torch.Tensor, weight: torch.Tensor) -> torch.dtype:
+    """Dtype the grouped GEMM runs in.
+
+    F.grouped_mm is not on the autocast cast list: against half weights it
+    raises on fp32 activations (layer_norm and complex->real paths emit
+    fp32), and under bf16 autocast with fp32 master weights it silently
+    stays fp32 while every nn.Linear around it runs in bf16. Mirror
+    nn.Linear: compute in the active autocast dtype, else in the weight dtype.
+    """
+    if torch.is_autocast_enabled(x.device.type):
+        return torch.get_autocast_dtype(x.device.type)
+    return weight.dtype
+
+
 class _GroupedLinear(Function):
     """Grouped GEMM with an explicit backward for CPU/MPS/CUDA parity."""
 
     @staticmethod
     def forward(ctx, x: torch.Tensor, weight: torch.Tensor, offsets: torch.Tensor) -> torch.Tensor:
+        ctx.x_dtype, ctx.weight_dtype = x.dtype, weight.dtype
+        x = x.to(_compute_dtype(x, weight))
+        weight = weight.to(x.dtype)
         k, n = x.shape[1], weight.shape[1]
         pad_k = (-k) % 8
         pad_n = (-n) % 8
@@ -69,14 +86,20 @@ class _GroupedLinear(Function):
     @staticmethod
     def backward(ctx, grad_output: torch.Tensor):
         x, weight, offsets = ctx.saved_tensors
-        grad_output = grad_output.contiguous()
+        grad_output = grad_output.to(weight.dtype).contiguous()
         if ctx.pad_n:
             grad_output = F.pad(grad_output, (0, ctx.pad_n))
-        grad_x = F.grouped_mm(grad_output, weight, offs=offsets)[:, : ctx.k].contiguous()
+        grad_x = F.grouped_mm(grad_output, weight, offs=offsets)[:, : ctx.k]
         grad_weight = F.grouped_mm(
             x.transpose(0, 1), grad_output, offs=offsets
-        ).transpose(-2, -1)[:, : ctx.n, : ctx.k].contiguous()
-        return grad_x, grad_weight, None
+        ).transpose(-2, -1)[:, : ctx.n, : ctx.k]
+        # Gradients take the dtype of the operands they differentiate, not the
+        # compute dtype: autograd rejects a bf16 grad for an fp32 input.
+        return (
+            grad_x.to(ctx.x_dtype).contiguous(),
+            grad_weight.to(ctx.weight_dtype).contiguous(),
+            None,
+        )
 
 
 class GroupedExperts(nn.Module):
@@ -131,4 +154,6 @@ class GroupedExperts(nn.Module):
         out = torch.zeros(
             (n_tokens, self.dim), device=sorted_x.device, dtype=sorted_x.dtype
         )
-        return out.index_add(0, token_ids, weighted)
+        # Under autocast the expert output and routing scores are bf16 while
+        # sorted_x may still be fp32: accumulate in the activation dtype.
+        return out.index_add(0, token_ids, weighted.to(out.dtype))
