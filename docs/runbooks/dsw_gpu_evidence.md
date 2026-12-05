@@ -53,6 +53,19 @@ python -m benchmarks.gate_bench --device cuda --seq-len 2048 --batch 4 --n-heads
 绝对值 prefill/backward/decode 作锚点。**判读纪律(决策 20):** 单 run 只作记录,
 过线宣判需要同坐标多次 run 的分布;先在 step 0 核对 max_diff < 1e-4(等价守卫已内置)。
 
+### Step 2.5 · Stage 3 整机孪生(关"整机出口",~5 分钟)
+
+```bash
+python benchmarks/model_twin.py --device cuda --preset mythos_3b --amp bfloat16 \
+  --seq-len 256 --warmup 1 --repeat 5 \
+  --json /mnt/workspace/evidence/model_twin_gpu.json | tee /mnt/workspace/evidence/model_twin_gpu.log
+```
+
+**验收映射:** `prefill_fwd.ratio` ≥ **1.8**(3B 前向吞吐出口)·
+`peak_mem_fwd_bwd.ratio` ≥ **1.667**(= fast 峰值 ≤ 60% baseline;显存出口)。
+等价守卫先于计时(fp32 logits max_diff,超出 1e-4 直接报错不计时)。
+判读仍按决策 20:同坐标多次 run 的分布,单 run 不作宣判。
+
 ### Step 3 · P5.3/P5.5 显存阶梯(~20-40 分钟)
 
 ```bash
@@ -109,7 +122,7 @@ tar czf /mnt/workspace/evidence/evidence_$(date +%Y%m%d).tgz -C /mnt/workspace/e
 | P5.3 激活 ckpt 显存 ≥50% + loss 等价 | 3 | `p53_pass`;grad 等价由 CI 测试守卫 |
 | P5.5 32K 单卡可训练 | 3 | `p55_frontier` 距 32K 的真实距离(F+B;全训另计) |
 | Stage 3 SDPA ≥1.5× / MoE ≥3× | 2 | GPU ratio(按坐标分布判读) |
-| Stage 3 3B 前向 ≥1.8× / 显存 ≤60% | 2+3 | 组件 ratio + 绝对锚点;整机 baseline 缺失 → 如实记"组件级证据" |
+| Stage 3 3B 前向 ≥1.8× / 显存 ≤60% | 2.5 | `model_twin`:`prefill_fwd.ratio` ≥1.8 且 `peak_mem_fwd_bwd.ratio` ≥1.667;等价守卫内置 |
 | 版本矩阵扩展 | 1 | 434 tests @ torch 2.13.0+cu13 |
 
 ## 2.5 AMD 实例(192G 显存 · ROCm 7.2.3 · torch 2.12.0 · 100h 配额)——主力训练箱

@@ -243,7 +243,11 @@ class TestScriptInvocation:
         from pathlib import Path
 
         root = Path(__file__).resolve().parent.parent
-        for script in ("benchmarks/gate_bench.py", "benchmarks/recurrent_bench.py"):
+        for script in (
+            "benchmarks/gate_bench.py",
+            "benchmarks/recurrent_bench.py",
+            "benchmarks/model_twin.py",
+        ):
             proc = subprocess.run(
                 [sys.executable, script, "--help"],
                 cwd=root, capture_output=True, text=True, timeout=180,

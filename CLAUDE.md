@@ -248,8 +248,8 @@ All work in this project must reference the phase/item below when opening a PR (
 |---|---|---|
 | Stage 0 紧急修复 | ✅ 完成 | P0.1-P0.5 全部;公共 star import、NaN/Inf loss/梯度、fp16 全零 topk、fp16 动态 loss scaling 均有生产回归 |
 | Stage 1 契约硬化 | 🟡 部分完成 | P1.2 已冻结 halted hidden/KV 并归一剩余权重;采用保守门控,未减少 dense Transformer flops |
-| Stage 2 回归测试补齐 | 🟡 数量达标、强度不均 | 现测 **446 passed**;生产 checkpoint/optimizer/scaler roundtrip、多 worker seed、MoE 前向/逐参数梯度等价已有证据 |
-| Stage 3 性能融合 | 🔴 验收未闭环 | P3.2/P3.3/P3.5/P3.7 实现与本地证据已落地;P3.7 本机 7.167×、CI 5.818×。P3.5 CPU 计时仅 ~1.0×,−15% 与 GPU/规定形状/显存/3B 仍未验 |
+| Stage 2 回归测试补齐 | 🟡 数量达标、强度不均 | 现测 **452 passed**;生产 checkpoint/optimizer/scaler roundtrip、多 worker seed、MoE 前向/逐参数梯度等价已有证据 |
+| Stage 3 性能融合 | 🔴 验收未闭环 | P3.2/P3.3/P3.5/P3.7 实现与本地证据已落地;P3.7 本机 7.167×、CI 5.818×。P3.5 CPU 计时仅 ~1.0×,−15% 与 GPU/规定形状/显存/3B 仍未验。整机出口已可测(`model_twin`,runbook step 2.5),待 GPU 读数 |
 | Stage 4 架构重构 | 🟡 主体完成、契约未闭环 | `generate.py` 与 `moe/` 包蓝图已收口,公共导入/state_dict 不变;held-out/all-rank eval 与主路径 balance loss 已修。训练前后 bit-exact 与真实 NCCL/FSDP 仍待验证 |
 | Stage 5 大规模训练 | 🟡 本地部分完成 | P5.5 平方 mask 移除与 32K 预设治理已落地;P5.1-P5.4 与 32K 单卡训练仍待 GPU |
 | small LM 本机轨道(计划外) | ✅ 收束(T1-T6) | **最终交付 v9-T5 75k**:val 1.4569 · EOS 60/60 · repeated 6 · missing 24 · endings 36/60;T6 平衡化负交换已记录([runbook](docs/runbooks/tinystories_v9_mid_scaling.md)) |
@@ -264,7 +264,7 @@ All work in this project must reference the phase/item below when opening a PR (
 | 项 | 状态 |
 |---|---|
 | **闸门环境(2026-11-24 定锚)** | ✅ `.venv-arm64` = arm64 python + torch 2.12.0 + numpy 2.4.6 + pyarrow 24.0.0 + datasets 4.8.5 + transformers 5.10.2 + **mypy 2.4.1** + **ruff 0.15.8** + pytest 9.0.3 —— 三闸门唯一同时可跑且全绿的环境,也是 CI 依赖解析的对标口径。**CI 已把判定口径那三层钉到本环境**:`torch==2.12.0`(test 双腿 + typecheck + benchmark)+ `mypy==2.4.1` + `ruff==0.15.8`,且**三处 pin 只定义在 workflow 级 `env:` 单一源里,install 引用变量**;numpy/transformers/datasets/pytest 仍由 pip 解析(见 CI 行)。`.venv` 为 x86/Rosetta + torch 2.2.2 的历史回退环境(无 ruff/pytest-cov,不用于闸门) |
-| pytest 守护 | ✅ **446 passed / 0 skipped**(PR #29 口径)· 警告计数 **3**:2 条 LoRA 外推 + README Usage 块正常触发的 P1.3 warning,**不是回归** |
+| pytest 守护 | ✅ **452 passed / 0 skipped**(PR #30 口径)· 警告计数 **3**:2 条 LoRA 外推 + README Usage 块正常触发的 P1.3 warning,**不是回归** |
 | 文档契约(tests/test_readme_claims.py) | ✅ **README 16 项契约 + 镜像一致性**:覆盖相对链接、preset 双向与表格逐 cell、Usage 真执行、训练入口/并行/精度、warmup/token/subset、badge 包名、AdamW、数据集、tokenizer、调度;删除未实现的 FlashAttention 2 声明, GradScaler 声明与实现双向断言。AGENTS/CLAUDE 规范化镜像由 `tests/test_instruction_mirror.py` 精确断言 |
 | 覆盖率基线(pytest-cov) | ✅ **97%**(open_mythos,**1144** stmts / 38 miss,2026-11-27 实测;`model.py`/`moe/ffn.py`/`moe/router.py` 100%)—— 超阶段 2 ≥70% 门槛,但行覆盖率不等于危险分支覆盖 |
 | GitHub Actions CI | ✅ **常态化硬闸 + advisory benchmark**:workflow 级 `env:` 单一源钉定 `torch==2.12.0` / `mypy==2.4.1` / `ruff==0.15.8`,每个 job 在判定/计时前跑 `Assert gate stack`;主干 push 连续 **25 条全绿**(实测于 `0f6396e`),trunk run [`45885866871`](https://github.com/Goinbit/OpenMythos/actions/runs/45885866871) 5/5、双腿 409 passed。PR #26 run [`45911827462`](https://github.com/Goinbit/OpenMythos/actions/runs/45911827462) 5/5、双腿 416 passed。PR #1 之前历史提交仍无 check-run |
@@ -281,6 +281,7 @@ All work in this project must reference the phase/item below when opening a PR (
 ## 最近一轮重点(2026-11-27 · P5.5 长上下文本地部分;此前 fp16 GradScaler 与 P4.1 见日志)
 
 ### 当前批次
+- Stage 3 整机孪生 harness:`benchmarks/model_twin.py` —— 把「3B 前向 ≥1.8× / 显存 ≤60%」的整机出口从"baseline 缺失"变成可测项(旧注意力数学 + 旧 MoE 循环 + 动态 loop 行拼进活模型,先证等价再计时);GPU 关闸命令进 runbook step 2.5(下批 A10/AMD 会话直接跑)。CPU advisory:seq64 prefill 6.2×/fwd_bwd 32.6×,等价差 2.15e-06
 - `_GroupedLinear` dtype 对齐(悬置小 PR 收口):`fix/grouped-linear-dtype` → PR #29 —— A10 崩溃根因(CUDA autocast fp32 策略 × 手写 RMSNorm → fp32 激活进 grouped_mm)修复;`dtype_bridge` 从 harness 移除;回归 ×4 红/绿承重。**bf16 autocast 训练的 routed experts 由静默 fp32 变为真 bf16(数值影响 <0.1% 量级,fp32 零变化)**
 - ACT:`2b4c66f` `[P1.2]` → PR [#12](https://github.com/Goinbit/OpenMythos/pull/12),已合入 `ead165f`;PR run `45855556139` / `45856424375` 与 trunk run `45856664827` 均 5/5,trunk 双腿 354 passed。
 - 训练安全:`66b0d76` `[P0.2]` → PR [#13](https://github.com/Goinbit/OpenMythos/pull/13),已合入 `4d7228e`;PR run `45857848604` / `45858278340` 与 trunk run `45858560516` 均 5/5,trunk 双腿 359 passed。
@@ -457,6 +458,34 @@ All work in this project must reference the phase/item below when opening a PR (
 ---
 
 ## 进度条目(倒序,最新在上)
+
+## 2026-12-05 · Stage 3 整机孪生 harness:「3B ≥1.8×/显存 ≤60%」从 baseline 缺失变为可测项
+
+**分支:** OpenMythos `bench/model-twin`(自 fork `main` `90ba20b` 起)· **commits:** harness + 测试 + runbook + 本条目 → PR [#30](https://github.com/Goinbit/OpenMythos/pull/30)
+**Agents:** 无 · **完成 IDs:** 无 plan ID —— Stage 3 整机出口的取证工具(组件级 P3.1/P3.2 之外的整机层)
+**约束执行:** 只动 fork 短分支与 fork 内 PR;上游 PR #91 head 未触碰;零 Goinmax。
+
+### ✅ 完成
+- `benchmarks/model_twin.py`:`pre_optimization(model)` 把三个优化前路径换进活模型 —— pre-P3.1 手写注意力数学(`_manual_sdpa`,含 (T,T) 因果 mask 显式分配)+ pre-P3.2 逐 token×topk 专家循环(复用 gate_bench 可执行孪生 `_loop_moe`,含 `.item()` 主机同步——那是旧路径真实成本)+ pre-P3.7 动态 loop 行(`_DynamicLoopRows`,每次访问重算 freqs/sin/cos);退出 scope 全部还原(buffer 重新 register)
+- `bench_model_twin(cfg, seq_len, ...)`:**等价先于计时**(fp32 logits `require_equivalent`,超 1e-4 直接报错不计时)→ prefill_fwd / fwd_bwd 的 base/fast 计时 + CUDA 峰值显存对(fast ≤60% base ⇔ ratio ≥1.667);payload 带 torch/cpu/device/seq/batch/amp 坐标(决策 19/20)
+- 覆盖 GQA 与 **MLA**(3B 是 MLA,孪生按被测预设的注意力类型走 `_manual_sdpa` 的 enable_gqa/非对称 K-V 语义)——等价测试两种配置都钉
+- runbook step 2.5:`--device cuda --preset mythos_3b --amp bfloat16 --seq-len 256 --repeat 5`;验收对照表"3B 前向/显存"行从"整机 baseline 缺失"改判据为 `prefill_fwd.ratio ≥1.8 且 peak_mem ratio ≥1.667`
+- 测试 ×6:scope 还原(含 buffer 逐位复原)· 动态行 == 表行 · dropout 拒绝 · GQA/MLA 等价+payload 形状 · seq_len 边界;`TestScriptInvocation` 扩到三个 bench 脚本
+
+### 📊 测试变化
+- before: 446 passed / 0 skipped → after: **452 passed / 0 skipped**(+6)
+- ruff 0;mypy **0 errors / 38 files**
+- CPU advisory 读数(冒烟,seq64/n_experts8):prefill_fwd **6.20×** / fwd_bwd **32.56×**,max_diff **2.15e-06** —— 只是"机器能转",不是判据(决策 20:CPU 读数不可当闸)
+
+### 🔑 关键决策 / 发现
+- **"baseline 缺失"是验收债,不是能力问题**:组件孪生早已可执行(gate_bench 的 `_manual_attention`/`_loop_moe`),缺的只是把它们换进整模的组合层;150 行 harness 就把 Stage 3 整机出口从"不可判"变"待 GPU 读数"
+- **等价守卫必须先于计时且在同一进程**:孪生用 `require_equivalent` 门住(与 gate_bench 同一纪律);fwd_bwd 里 loop 孪生的 backward 可用性先探测再用(旧路径的 in-place 累加在 autograd 下成立,实测通过)
+- **P3.5 与 P3.3 刻意不进孪生**:前者是 GPU-sync 绑定且有自己的 sync-count 验收(伪造它就要整抄 block.forward);后者只影响 decode。范围写进 docstring,避免下批误读"整机=全部优化"
+- 诚实边界:CPU 比率(6.2×/32.6×)是 python 循环 vs 向量化在 CPU 上的夸张差,不代表 GPU;GPU 上基线含 4096 次 `.item()` 同步的真实代价,读数会不同 —— 判据照旧按同坐标分布
+
+### 🧭 留到下阶段
+- **GPU 关闸**(A10 或 AMD 起来后):runbook step 2.5 × 多 run → Stage 3 整机出口宣判;顺带 step 2 的 bf16 autocast MoE ratio 复测(PR #29 后预期更好)
+- 悬置不变:AMD 192G 启动(需用户贴报错)/ GitHub Actions 二选一
 
 ## 2026-12-05 · P3.2 生产缺口收口:`_GroupedLinear` dtype 对齐(含 A10 崩溃根因实证)
 
